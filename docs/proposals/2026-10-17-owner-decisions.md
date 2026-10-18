@@ -93,7 +93,7 @@ After the owner turns it on, `SECURITY.md` should replace its "Owner action need
 
 | Risk | Detail | Label |
 | --- | --- | --- |
-| A new app, not an update | Android treats a different application ID as a different app. The new build installs next to the old one. It cannot read the old app's data. Several community sources also say the Play Store treats a new ID as a new listing. I did not find Google's own page in this session. | Android behaviour: well established; Play wording: Unverified |
+| A new app, not an update | Android's docs: the application ID "uniquely identifies your app on the device and in the Google Play Store". "If you change the application ID, Google Play Store treats the upload as a completely different app." The new build installs next to the old one and cannot read its data. | Verified: <https://developer.android.com/build/configure-app-module> (read 2026-10-18) |
 | Data migration | Students must **Backup & export** in the old app, then restore in the new one. Uploaded files are not in the backup (`core/db/backup.ts` exports rows only), so they are lost. The Gemini key in SecureStore does not move. | Verified from code |
 | Dev variant | `app.config.js:27` hard-codes the iOS dev ID. It must change at the same time. | Verified |
 | EAS | Credentials and the remote version counter may be tied to the application ID. Check with `eas credentials` before the change. | Unverified |
