@@ -20,7 +20,6 @@ export async function markOccurrence(o: Occ, mark: Mark | null): Promise<void> {
   }
   const status = markToStatus(mark);
   await AttendanceRepository.markAttendance(o.workspaceId, o.date, status, o.id, o.componentId);
-  NotificationService.attendanceMarked({ componentType: o.componentType, date: o.date, status, workspaceId: o.workspaceId }).catch(() => {});
 }
 
 /** Set any stored status on one class (leave included), or clear it with `null`. */
@@ -44,7 +43,6 @@ export async function setOccurrenceStatus(
       throw e;
     }
   }
-  NotificationService.attendanceMarked({ componentType: o.componentType ?? 'theory', date: o.date, status, workspaceId: o.workspaceId }).catch(() => {});
 }
 
 export async function setTaskDone(t: { id: number; title: string; workspaceId: number | null }, done: boolean): Promise<void> {

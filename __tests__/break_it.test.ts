@@ -28,6 +28,11 @@ const FRI = '2026-10-30';
 const TUE = '2026-10-27';
 let sqlite: any;
 
+// These fixtures mark classes on dates up to 2028 as already held. Attendance
+// refuses present/absent for a future day, so pin the clock after them.
+beforeAll(() => jest.useFakeTimers({ now: new Date('2030-06-01T12:00:00'), doNotFake: ['nextTick', 'setImmediate', 'clearImmediate', 'setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'queueMicrotask'] }));
+afterAll(() => jest.useRealTimers());
+
 beforeEach(() => {
   const h = createDeviceDb();
   mockDevice.db = h.db;

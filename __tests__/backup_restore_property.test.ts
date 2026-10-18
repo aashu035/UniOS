@@ -19,6 +19,11 @@ const { setOccurrenceStatus } = require('../domains/academic/actions');
 const THU = '2026-10-29';
 const TABLES = ['students', 'semesters', 'workspaces', 'course_components', 'recurring_schedules', 'tasks', 'attendance', 'day_rules', 'schedule_exceptions'];
 
+// These fixtures mark classes on dates up to 2028 as already held. Attendance
+// refuses present/absent for a future day, so pin the clock after them.
+beforeAll(() => jest.useFakeTimers({ now: new Date('2030-06-01T12:00:00'), doNotFake: ['nextTick', 'setImmediate', 'clearImmediate', 'setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'queueMicrotask'] }));
+afterAll(() => jest.useRealTimers());
+
 it('a corrupted backup either restores or leaves every table exactly as it was', async () => {
   const h = createDeviceDb();
   mockDevice.db = h.db; mockDevice.expoDb = h.expoDb;

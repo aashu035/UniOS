@@ -52,6 +52,9 @@ export const FileManager = {
    * @param knownHash The file's SHA-256 when the caller already worked it out
    */
   async saveFile(sourceUri: string, extension: string, existingHashFilename?: string, knownHash?: string): Promise<{ filename: string, hash: string, sizeBytes: number }> {
+    // Only write names the rest of the app accepts (see core/fs/names.ts), whatever the caller passed.
+    if (existingHashFilename !== undefined && !isStoredUpload(existingHashFilename)) throw new Error('That is not a file this app stored.');
+    if (!/^\.?[A-Za-z0-9]{1,16}$/.test(extension)) throw new Error('That file type cannot be saved.');
     await this.init();
     
     // Hash the file first

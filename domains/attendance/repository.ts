@@ -1,6 +1,14 @@
 import { db } from '../../core/db/client';
 import { attendance, portalAttendance } from './model';
 import { eq, desc, and } from 'drizzle-orm';
+import { getLocalDateString } from '../../core/utils/date';
+
+/** Present and absent can only be known once the day has come; leave and Off can be known ahead. */
+function refuseFuture(date: string, status: string) {
+  if ((status === 'present' || status === 'absent') && date.slice(0, 10) > getLocalDateString()) {
+    throw new Error("That class hasn't happened yet, so it can't be marked present or absent.");
+  }
+}
 
 export class AttendanceRepository {
   static async getAttendanceHistory(workspaceId: number) {
@@ -29,6 +37,7 @@ export class AttendanceRepository {
     componentId: number,
     notes?: string
   ) {
+    refuseFuture(date, status);
     const { CalendarService } = require('../calendar/service');
     // Security: Validate the occurrence actually exists for this component and date
     const eligible = await CalendarService.getEffectiveSchedule(date, date);
@@ -74,6 +83,8 @@ export class AttendanceRepository {
    * or been edited. Returns false when there is no mark to change.
    */
   static async updateExistingStatus(occurrenceId: string, status: 'present' | 'absent' | 'cancelled' | 'holiday' | 'exempt', notes?: string | null): Promise<boolean> {
+    const existing = await db.select({ date: attendance.date }).from(attendance).where(eq(attendance.occurrenceId, occurrenceId)).get();
+    if (existing) refuseFuture(existing.date, status);
     const rows = await db.update(attendance)
       .set({ status, ...(notes !== undefined ? { notes } : {}) })
       .where(eq(attendance.occurrenceId, occurrenceId))

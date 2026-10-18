@@ -53,15 +53,6 @@ export class NotificationService {
     return null;
   }
 
-  /**
-   * Attendance was marked for a class. Triggered from the attendance hero.
-   */
-  static async attendanceMarked(occurrence: { componentType: string; date: string; status: string; workspaceId: number }) {
-    // Not an alert: the screen already confirms it, and one alert per tap buried the
-    // ones that matter (21 unread after a few minutes of marking). Kept for callers.
-    return null;
-  }
-
   // ─── On-launch scan ────────────────────────────────────────────────────
 
   /**

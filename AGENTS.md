@@ -54,6 +54,8 @@ Expo Go is **not** supported: it only runs the newest SDK and lacks some native 
   - A 2-hour lab is **one** class (as on the portal).
   - Credits = L + T + P÷2 (7.11), via `creditsFromHours`.
   - Use `setOccurrenceStatus` / `markOccurrence` in `domains/academic/actions.ts`. Passing `null` removes a mark.
+  - `AttendanceRepository` refuses `present` or `absent` for a day after today; leave and Off may be set ahead. Tests that mark fixture dates after the real today pin the clock (see `__tests__/schedule_marks.test.ts`).
+  - A course's attendance target is 1–100 (`isAttendanceTarget`). `updateCourseIdentity` refuses anything else, and a restore clears it to the default 75.
 - **Schedule changes** (`domains/calendar/dayRules.ts`, `exceptions.ts`; resolved in `CalendarService.getEffectiveSchedule`):
   - `day_rules`: a date `follow`s another weekday's timetable, or is `off`. A follow can make the borrowed date a linked holiday. One rule per date.
   - `schedule_exceptions`: cancel one class, move it (optionally to another date via `target_date`, keeping its id), or add an `extra` class. Each has a `reason`.

@@ -1,6 +1,6 @@
 import { db } from '../../core/db/client';
 import { atomic } from '../../core/db/atomic';
-import { addDays } from '../academic/logic';
+import { addDays, isAttendanceTarget } from '../academic/logic';
 import { workspaces, workspaceTimeline } from './model';
 import { eq, desc, sql, like, inArray, count } from 'drizzle-orm';
 import { getLocalDateString } from '../../core/utils/date';
@@ -179,6 +179,7 @@ export class WorkspaceRepository {
   // --- EDIT LIFECYCLE OPERATIONS ---
 
   static async updateCourseIdentity(id: number, data: { name?: string; code?: string; credits?: number; color?: string; targetAttendance?: number; icon?: string; notes?: string | null }) {
+    if (data.targetAttendance !== undefined && !isAttendanceTarget(data.targetAttendance)) throw new Error('The attendance target must be between 1% and 100%.');
     return atomic((tx) => {
       const updates: any = {};
       if (data.name !== undefined) updates.name = data.name.trim();

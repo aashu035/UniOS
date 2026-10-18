@@ -70,6 +70,9 @@ export function creditsFromHours(h: { theory: number; tutorial: number; lab: num
   return Math.max(1, Math.round(h.theory + h.tutorial + h.lab / 2));
 }
 
+/** A course's attendance target: a percentage from 1 to 100. 0 or less would make every class skippable. */
+export const isAttendanceTarget = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v) && v >= 1 && v <= 100;
+
 /** Classes you can still miss and stay at or above `target`% (0 when already below). */
 export function canSkip(attended: number, total: number, target: number): number {
   const t = target / 100;

@@ -21,6 +21,11 @@ const { buildAlerts, markQueue, suggestion } = require('../domains/academic/deri
 // Thursday 1 Oct 2026 (week 40), as in the design.
 const TODAY = '2026-10-01';
 
+// These fixtures mark classes on dates up to 2028 as already held. Attendance
+// refuses present/absent for a future day, so pin the clock after them.
+beforeAll(() => jest.useFakeTimers({ now: new Date('2030-06-01T12:00:00'), doNotFake: ['nextTick', 'setImmediate', 'clearImmediate', 'setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'queueMicrotask'] }));
+afterAll(() => jest.useRealTimers());
+
 beforeAll(() => {
   mockSqlite.exec(`
     INSERT INTO semesters (id, number, name, start_date, is_active) VALUES (1, 5, 'Sem 5', '2026-07-01', 1), (2, 4, 'Sem 4', '2026-01-01', 0);
