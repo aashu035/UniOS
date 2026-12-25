@@ -37,13 +37,13 @@ export default function CourseSetup() {
   const [code, setCode] = useState('');
   const [faculty, setFaculty] = useState('');
   const [creditsPick, setCredits] = useState<number | null>(null); // null = follow the timetable
-  const [extra, setExtra] = useState<'lab' | 'tutorial' | null>(null);
+  const [extras, setExtras] = useState<Array<'lab' | 'tutorial'>>([]);
   const [brush, setBrush] = useState<Part>('theory');
   const [slots, setSlots] = useState<Slots>({});
   const [target, setTarget] = useState(75);
   const [saving, setSaving] = useState(false);
 
-  const parts: Part[] = ['theory', ...(extra ? [extra] : [])];
+  const parts: Part[] = ['theory', ...(['lab', 'tutorial'] as const).filter((k) => extras.includes(k))];
   const partSummary = parts.map((x) => PART[x].label).join(' + ');
   const answers = [[name.trim(), code.trim()].filter(Boolean).join(' · '), partSummary, slotSummary(slots), `${target}%`];
   // Weekly hours per part from the painted grid; credits = L + T + P/2 (ordinance clause 7.11).
@@ -175,7 +175,13 @@ export default function CourseSetup() {
               const locked = k === 'theory';
               return (
                 <Tap key={k} disabled={locked} accessibilityRole="checkbox" accessibilityState={{ checked: on, disabled: locked }}
-                  onPress={() => { const nx = extra === k ? null : (k as 'lab' | 'tutorial'); setExtra(nx); setSlots((s) => prune(s, ['theory', ...(nx ? [nx] : [])])); }}
+                  onPress={() => {
+                    const partKey = k as 'lab' | 'tutorial';
+                    const nextExtras = extras.includes(partKey) ? extras.filter((x) => x !== partKey) : [...extras, partKey];
+                    const nextParts: Part[] = ['theory', ...(['lab', 'tutorial'] as const).filter((x) => nextExtras.includes(x))];
+                    setExtras(nextExtras);
+                    setSlots((s) => prune(s, nextParts));
+                  }}
                   style={[styles.part, { backgroundColor: p.elev, borderColor: on ? p.primary : p.hair }]}>
                   <View style={[styles.partIcon, { backgroundColor: on ? p.primary : p.surface }]}><Icon name={PART[k].icon} size={19} color={on ? '#fff' : p.muted} /></View>
                   <View style={{ flex: 1 }}>
@@ -186,7 +192,7 @@ export default function CourseSetup() {
                 </Tap>
               );
             })}
-            <T c={p.muted} size={12} style={{ marginTop: 2 }}>A course can have a lab or a tutorial, not both.</T>
+            <T c={p.muted} size={12} style={{ marginTop: 2 }}>Select all parts that apply. You can edit slots and times anytime later.</T>
           </View>
         )}
 

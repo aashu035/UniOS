@@ -309,4 +309,176 @@ describe('Course Setup Lineage', () => {
     expect(comp.attendance.actualPercentage).toBeNull(); // no data: never a manufactured 75 or 0
     expect([comp.attendance.present, comp.attendance.absent, comp.attendance.exempt]).toEqual([0, 0, 0]);
   });
+
+  it('allows Theory + Lab + Tutorial together with flexible non-hour slot durations', async () => {
+    const ws = await WorkspaceRepository.buildCompleteWorkspace({
+      name: 'Operating Systems',
+      code: 'CS-301',
+      credits: 4,
+      components: [
+        {
+          type: 'theory',
+          durationMinutes: 50,
+          sessions: [
+            { dayOfWeek: 1, startTime: '09:30', endTime: '10:20' },
+            { dayOfWeek: 3, startTime: '09:30', endTime: '10:20' },
+          ],
+        },
+        {
+          type: 'lab',
+          durationMinutes: 120,
+          sessions: [{ dayOfWeek: 4, startTime: '14:15', endTime: '16:15' }],
+        },
+        {
+          type: 'tutorial',
+          durationMinutes: 50,
+          sessions: [{ dayOfWeek: 5, startTime: '11:00', endTime: '11:50' }],
+        },
+      ],
+    });
+
+    const viewData = await CourseOverviewService.getCourseDetail(ws.id);
+    expect(viewData).not.toBeNull();
+    expect(viewData!.components.map((c) => c.type).sort()).toEqual(['lab', 'theory', 'tutorial']);
+    expect(viewData!.components.find((c) => c.type === 'theory')!.schedules).toHaveLength(2);
+    expect(viewData!.components.find((c) => c.type === 'lab')!.schedules[0]).toMatchObject({
+      dayOfWeek: 4,
+      startTime: '14:15',
+      endTime: '16:15',
+    });
+    expect(viewData!.components.find((c) => c.type === 'tutorial')!.schedules[0]).toMatchObject({
+      dayOfWeek: 5,
+      startTime: '11:00',
+      endTime: '11:50',
+    });
+  });
+
+  it('rejects invalid HH:MM times and startTime >= endTime before writing to SQLite', async () => {
+    await expect(
+      WorkspaceRepository.buildCompleteWorkspace({
+        name: 'Bad Time Course',
+        components: [
+          {
+            type: 'theory',
+            durationMinutes: 50,
+            sessions: [{ dayOfWeek: 1, startTime: '25:00', endTime: '26:00' }],
+          },
+        ],
+      }),
+    ).rejects.toThrow(/Invalid start time/);
+
+    const ws = await WorkspaceRepository.buildCompleteWorkspace({
+      name: 'Valid Course',
+      components: [{ type: 'theory', durationMinutes: 60, sessions: [{ dayOfWeek: 1, startTime: '09:00', endTime: '10:00' }] }],
+    });
+
+    await expect(
+      WorkspaceRepository.updateCourseSchedule(ws.id, [
+        { type: 'theory', sessions: [{ dayOfWeek: 1, startTime: '10:00', endTime: '10:00' }] },
+      ]),
+    ).rejects.toThrow(/Invalid session time/);
+
+    await expect(
+      WorkspaceRepository.updateCourseSchedule(ws.id, [
+        { type: 'theory', sessions: [{ dayOfWeek: 1, startTime: '9:30', endTime: '10:20' }] },
+      ]),
+    ).rejects.toThrow(/Invalid start time/);
+  });
+
+  it('preserves unchanged slot IDs, deletes unmarked slots without reusing IDs, and excludes ended slots from overview & clashes', async () => {
+    const { weeklySlots } = require('../domains/academic/weekSlots');
+    const { findClashes } = require('../domains/academic/setup');
+
+    const wsA = await WorkspaceRepository.buildCompleteWorkspace({
+      name: 'Operating Systems',
+      components: [
+        {
+          type: 'theory',
+          durationMinutes: 50,
+          sessions: [
+            { dayOfWeek: 1, startTime: '09:30', endTime: '10:20' },
+            { dayOfWeek: 3, startTime: '09:30', endTime: '10:20' },
+          ],
+        },
+        {
+          type: 'lab',
+          durationMinutes: 120,
+          sessions: [{ dayOfWeek: 4, startTime: '14:15', endTime: '16:15' }],
+        },
+      ],
+    });
+    const wsB = await WorkspaceRepository.buildCompleteWorkspace({
+      name: 'Computer Networks',
+      components: [
+        {
+          type: 'lab',
+          durationMinutes: 120,
+          sessions: [{ dayOfWeek: 4, startTime: '14:15', endTime: '16:15' }],
+        },
+        {
+          type: 'theory',
+          durationMinutes: 60,
+          sessions: [],
+        },
+      ],
+    });
+
+    const beforeDetail = await CourseOverviewService.getCourseDetail(wsA.id);
+    const monSlot = beforeDetail!.components.find((c) => c.type === 'theory')!.schedules.find((s) => s.dayOfWeek === 1)!;
+    const wedSlot = beforeDetail!.components.find((c) => c.type === 'theory')!.schedules.find((s) => s.dayOfWeek === 3)!;
+    const labComp = beforeDetail!.components.find((c) => c.type === 'lab')!;
+    const labSlot = labComp.schedules[0];
+
+    // Mark past attendance on labSlot so removing it end-dates it instead of deleting it
+    const today = getLocalDateString(new Date());
+    await db.insert(attendance).values({
+      occurrenceId: `rec_${labSlot.id}_2025-01-09`,
+      identityStatus: 'resolved',
+      componentId: labComp.id,
+      date: '2025-01-09',
+      status: 'present',
+    });
+
+    // Keep Mon unchanged, replace Wed (unmarked) with Fri 11:00–11:50, remove Lab, add Tutorial
+    await WorkspaceRepository.updateCourseSchedule(
+      wsA.id,
+      [
+        {
+          type: 'theory',
+          durationMinutes: 50,
+          sessions: [
+            { id: monSlot.id, dayOfWeek: 1, startTime: '09:30', endTime: '10:20' },
+            { dayOfWeek: 5, startTime: '11:00', endTime: '11:50' },
+          ],
+        },
+        {
+          type: 'tutorial',
+          durationMinutes: 50,
+          sessions: [{ dayOfWeek: 2, startTime: '10:30', endTime: '11:20' }],
+        },
+      ],
+      { today },
+    );
+
+    const afterDetail = await CourseOverviewService.getCourseDetail(wsA.id);
+    const afterTheory = afterDetail!.components.find((c) => c.type === 'theory')!;
+    const afterMon = afterTheory.schedules.find((s) => s.dayOfWeek === 1)!;
+    const afterFri = afterTheory.schedules.find((s) => s.dayOfWeek === 5)!;
+    expect(afterMon.id).toBe(monSlot.id); // unchanged slot keeps its exact ID
+    expect(afterFri.id).not.toBe(wedSlot.id); // deleted unmarked slot ID is never reused
+
+    // Lab component row still exists (had attendance) but its ended slot is excluded from active schedules
+    const afterLab = afterDetail!.components.find((c) => c.type === 'lab')!;
+    expect(afterLab.schedules).toEqual([]);
+    expect(afterLab.attendance.present).toBe(1);
+
+    // Tutorial was added
+    const afterTut = afterDetail!.components.find((c) => c.type === 'tutorial')!;
+    expect(afterTut.schedules).toHaveLength(1);
+
+    // Ended Lab slot on wsA must NOT trigger a clash when checking wsB's Thu 14:15–16:15 slot
+    const takenForB = await weeklySlots(wsB.id, today);
+    const clashesForB = findClashes([{ dayOfWeek: 4, startTime: '14:15', endTime: '16:15' }], takenForB);
+    expect(clashesForB).toEqual([]);
+  });
 });
