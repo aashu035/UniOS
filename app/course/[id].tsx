@@ -125,12 +125,24 @@ export default function CourseDetail() {
         {tab === 'overview' && (
           <>
             <Card style={{ gap: 12 }}>
-              <T w={800} size={13}>Parts and weekly slots</T>
+              <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}>
+                <T w={800} size={13}>Parts and weekly slots</T>
+                <Tap
+                  onPress={() => router.push({ pathname: '/course/edit', params: { id: String(courseId) } })}
+                  accessibilityRole="button"
+                  accessibilityLabel="Edit slots"
+                  hitSlop={8}
+                  style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}
+                >
+                  <Icon name="pencil" size={13} color={p.primary} />
+                  <T w={700} size={12.5} c={p.primary}>Edit slots</T>
+                </Tap>
+              </View>
               {(detail?.components ?? []).map((comp) => (
                 <View key={comp.id} style={{ flexDirection: 'row', gap: 10 }}>
                   <Chip label={(TYPE_LABEL[comp.type] ?? comp.type).toUpperCase()} color={c.color} bg={tint(c.color)} />
                   <View style={{ flex: 1 }}>
-                    <T w={600} size={13}>{comp.schedules.length ? comp.schedules.slice().sort((a, b) => a.dayOfWeek - b.dayOfWeek || a.startTime.localeCompare(b.startTime)).map((x) => `${WEEKDAY_SHORT[x.dayOfWeek]} ${clock(x.startTime, false)}`).join(', ') : 'No weekly slots'}</T>
+                    <T w={600} size={13}>{comp.schedules.length ? comp.schedules.slice().sort((a, b) => a.dayOfWeek - b.dayOfWeek || a.startTime.localeCompare(b.startTime)).map((x) => `${WEEKDAY_SHORT[x.dayOfWeek]} ${clock(x.startTime, false)}–${clock(x.endTime, false)}`).join(', ') : 'No weekly slots'}</T>
                     <T c={p.muted} size={12} style={{ marginTop: 2 }}>{[comp.activeFaculty?.name, comp.activeVenue?.name, `${comp.durationMinutes} min`].filter(Boolean).join(' · ')}</T>
                   </View>
                 </View>

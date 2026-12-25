@@ -87,12 +87,14 @@ export class CourseOverviewService {
       const activeVenue = AssignmentResolutionService.getActiveVenueAssignment(allVenueAssignments, comp.id, todayStr);
       const activeFaculty = AssignmentResolutionService.getActiveFacultyAssignment(allFacultyAssignments, comp.id, todayStr, comp.facultyId);
       
-      const schedules = allSchedules.filter((s: any) => s.componentId === comp.id).map((s: any) => ({
-        id: s.id,
-        dayOfWeek: s.dayOfWeek,
-        startTime: s.startTime,
-        endTime: s.endTime,
-      }));
+      const schedules = allSchedules
+        .filter((s: any) => s.componentId === comp.id && (!s.effectiveEndDate || s.effectiveEndDate >= todayStr))
+        .map((s: any) => ({
+          id: s.id,
+          dayOfWeek: s.dayOfWeek,
+          startTime: s.startTime,
+          endTime: s.endTime,
+        }));
 
       const compAttendanceRecords = allAttendance.filter((a: any) => a.componentId === comp.id);
       const metrics = calculateAttendanceMetrics(compAttendanceRecords);
