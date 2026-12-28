@@ -86,10 +86,10 @@ export function Chips<K extends string>({ items, value, onChange }: { items: Arr
   );
 }
 
-export function NoteInput({ value, onChange, placeholder }: { value: string; onChange: (t: string) => void; placeholder: string }) {
+export function NoteInput({ value, onChange, placeholder, accessibilityLabel }: { value: string; onChange: (t: string) => void; placeholder: string; accessibilityLabel?: string }) {
   const p = useUni();
   return (
-    <TextInput value={value} onChangeText={onChange} placeholder={placeholder} placeholderTextColor={p.muted} maxLength={80}
+    <TextInput value={value} onChangeText={onChange} placeholder={placeholder} accessibilityLabel={accessibilityLabel ?? placeholder} placeholderTextColor={p.muted} maxLength={80}
       style={[styles.input, sans(500), { backgroundColor: p.elev, borderColor: p.hair, color: p.text }]} />
   );
 }

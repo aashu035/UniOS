@@ -32,6 +32,7 @@ export function ErrorBoundary({ error, retry }: import('expo-router').ErrorBound
       </Text>
       <TouchableOpacity
         onPress={retry}
+        accessibilityRole="button"
         style={{ backgroundColor: colors.light.accent, padding: 16, borderRadius: 12 }}>
         <Text style={{ color: '#FFFFFF', fontWeight: 'bold' }}>Restart App</Text>
       </TouchableOpacity>

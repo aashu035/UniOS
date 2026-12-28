@@ -141,7 +141,7 @@ export default function Work() {
       <Rise i={3}>
         <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 6, paddingHorizontal: 20, paddingTop: 16, paddingBottom: 4 }}>
           {([['all', 'All'], ['exam', 'Exams'], ['assign', 'Assignments'], ['lab', 'Lab files']] as Array<[Filter, string]>).map(([k, l]) => (
-            <Pill key={k} label={l} onPress={() => setFilter(k)} bg={filter === k ? p.text : p.elev} fg={filter === k ? p.bg : p.text} border={p.hair} />
+            <Pill key={k} label={l} selected={filter === k} onPress={() => setFilter(k)} bg={filter === k ? p.text : p.elev} fg={filter === k ? p.bg : p.text} border={p.hair} />
           ))}
         </ScrollView>
       </Rise>

@@ -65,7 +65,7 @@ export default function Hub() {
       <Rise i={1}>
         <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 6, paddingHorizontal: 20, paddingTop: 10 }}>
           {([['all', 'All'], ['week', 'Added this week'], ['pdf', 'PDFs'], ['note', 'Notes'], ['link', 'Links'], ['image', 'Images']] as Array<[Filter, string]>).map(([k, l]) => (
-            <Pill key={k} label={l} onPress={() => setFilter(k)} bg={filter === k ? p.primarySoft : p.elev} fg={filter === k ? p.primary : p.text} border={filter === k ? undefined : p.hair} />
+            <Pill key={k} label={l} selected={filter === k} onPress={() => setFilter(k)} bg={filter === k ? p.primarySoft : p.elev} fg={filter === k ? p.primary : p.text} border={filter === k ? undefined : p.hair} />
           ))}
         </ScrollView>
       </Rise>

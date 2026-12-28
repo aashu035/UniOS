@@ -53,6 +53,11 @@ export function FieldLabel({ children, style }: { children: string; style?: Styl
   return <T w={800} c={p.muted} size={11.5} style={[{ letterSpacing: 0.8 }, style as any]}>{children.toUpperCase()}</T>;
 }
 
+/**
+ * Form field wrapper with label, error and hint. React Native does not support
+ * HTML `<label for>` association across sibling nodes, so callers must pass an
+ * explicit `accessibilityLabel` to child `Input` / `TextInput` controls.
+ */
 export function Field({ label, children, error, hint, right }: { label?: string; children: React.ReactNode; error?: string | null; hint?: string; right?: React.ReactNode }) {
   const p = useUni();
   return (
