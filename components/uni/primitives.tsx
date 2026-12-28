@@ -54,7 +54,7 @@ export function RoundButton({ icon, onPress, size = 42, label, badge }: { icon: 
       <Icon name={icon} size={size > 40 ? 19 : 18} color={p.text} />
       {badge ? (
         <View style={[styles.badge, { backgroundColor: p.danger, borderColor: p.bg }]}>
-          <T w={700} c="#fff" size={10}>{badge > 9 ? '9+' : badge}</T>
+          <T w={700} c={p.onDanger} size={10}>{badge > 9 ? '9+' : badge}</T>
         </View>
       ) : null}
     </Tap>

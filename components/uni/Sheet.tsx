@@ -49,10 +49,11 @@ export function Sheet({ visible, onClose, title, text, rows, buttons, children }
           <View style={{ flexDirection: 'row', gap: 8 }}>
             {buttons.map((b) => {
               const bg = b.tone === 'danger' ? p.danger : b.tone === 'primary' ? p.primary : p.surface;
+              const fg = b.tone === 'danger' ? p.onDanger : b.tone === 'primary' ? p.onPrimary : p.text;
               return (
                 <Tap key={b.label} onPress={b.onPress} accessibilityRole="button"
                   style={{ flex: 1, height: 50, borderRadius: 15, backgroundColor: bg, alignItems: 'center', justifyContent: 'center' }}>
-                  <T w={700} size={14} c={b.tone === 'danger' || b.tone === 'primary' ? '#fff' : p.text}>{b.label}</T>
+                  <T w={700} size={14} c={fg}>{b.label}</T>
                 </Tap>
               );
             })}

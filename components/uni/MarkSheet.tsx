@@ -19,7 +19,6 @@ const OPTIONS: Array<{ k: Choice; icon: IconName; label: string; hint: string; r
 const choiceOf = (s: AttStatus | null | undefined): Choice | null =>
   s === 'cancelled' || s === 'holiday' ? 'off' : s === 'present' || s === 'exempt' || s === 'absent' ? s : null;
 const LABEL: Record<Choice, string> = { present: 'Present', exempt: 'On leave', absent: 'Absent', off: 'Off' };
-export const LEAVE_COLOR = '#0891B2';
 
 /** What a choice + reason is stored as. */
 function toStatus(c: Choice, reason: string | null): AttStatus {
@@ -52,7 +51,7 @@ export function MarkSheet({ visible, title, subtitle, current, currentNote, proj
   const [reason, setReason] = useState<string | null>(curReason);
   useEffect(() => { if (visible) { setSel(cur); setReason(curReason); } }, [visible, current, currentNote]);
 
-  const color = (k: Choice) => (k === 'present' ? p.success : k === 'exempt' ? LEAVE_COLOR : k === 'absent' ? p.danger : p.off);
+  const color = (k: Choice) => (k === 'present' ? p.success : k === 'exempt' ? p.leave : k === 'absent' ? p.danger : p.off);
   const same = sel === cur && (reason ?? null) === (curReason ?? null);
   const save = () => {
     if (!sel) return;
@@ -122,7 +121,7 @@ export function MarkSheet({ visible, title, subtitle, current, currentNote, proj
             </Tap>
           ) : null}
           <Tap onPress={save} disabled={!sel} accessibilityRole="button" style={[styles.save, { backgroundColor: p.primary, opacity: sel ? 1 : 0.45 }]}>
-            <T w={700} c="#fff" size={15}>{!sel ? 'Pick an option' : same ? 'Done' : 'Save'}</T>
+            <T w={700} c={p.onPrimary} size={15}>{!sel ? 'Pick an option' : same ? 'Done' : 'Save'}</T>
           </Tap>
         </View>
       </View>

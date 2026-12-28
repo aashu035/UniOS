@@ -14,49 +14,58 @@ export type UniPalette = {
   border: string;
   hair: string;
   primary: string;
+  onPrimary: string;
   primarySoft: string;
   success: string;
   danger: string;
+  onDanger: string;
   warn: string;
+  leave: string;
   off: string;
   glass: string;
   scrim: string;
   dark: boolean;
 };
 
-const light: UniPalette = {
+export const light: UniPalette = {
   bg: '#F5F6F8',
   elev: '#FFFFFF',
   surface: '#EEF0F4',
   text: '#111827',
-  muted: '#6B7280',
-  border: '#E5E7EB',
+  muted: '#4B5563',
+  border: '#737A86',
   hair: 'rgba(17,24,39,0.07)',
-  primary: '#1d61e7',
-  primarySoft: 'rgba(29,97,231,0.10)',
-  success: '#16A34A',
-  danger: '#DC2626',
-  warn: '#D97706',
-  off: '#6B7280',
+  primary: '#154EC2',
+  onPrimary: '#FFFFFF',
+  primarySoft: 'rgba(21,78,194,0.10)',
+  success: '#156A34',
+  danger: '#B41B1B',
+  onDanger: '#FFFFFF',
+  warn: '#8F4700',
+  leave: '#0B6981',
+  off: '#4B5563',
   glass: 'rgba(255,255,255,0.92)',
   scrim: 'rgba(9,9,11,0.42)',
   dark: false,
 };
 
-const dark: UniPalette = {
+export const dark: UniPalette = {
   bg: '#09090B',
   elev: '#18181B',
   surface: '#27272A',
   text: '#FAFAFA',
-  muted: '#A1A1AA',
-  border: '#27272A',
+  muted: '#B0B0B8',
+  border: '#767680',
   hair: 'rgba(255,255,255,0.07)',
-  primary: '#3B82F6',
-  primarySoft: 'rgba(59,130,246,0.18)',
+  primary: '#75B5FF',
+  onPrimary: '#09090B',
+  primarySoft: 'rgba(117,181,255,0.18)',
   success: '#22C55E',
-  danger: '#EF4444',
+  danger: '#FCA5A5',
+  onDanger: '#09090B',
   warn: '#F59E0B',
-  off: '#9CA3AF',
+  leave: '#22D3EE',
+  off: '#B0B7C3',
   glass: 'rgba(24,24,27,0.92)',
   scrim: 'rgba(0,0,0,0.55)',
   dark: true,
@@ -64,13 +73,13 @@ const dark: UniPalette = {
 
 /** Fixed category colours used for class / lab / due blocks and quick actions. */
 export const hue = {
-  blue: '#3B82F6',
-  green: '#10B981',
-  amber: '#F59E0B',
-  violet: '#8B5CF6',
-  red: '#EF4444',
-  cyan: '#06B6D4',
-  gray: '#6B7280',
+  blue: '#1D5FD6',
+  green: '#047857',
+  amber: '#A45300',
+  violet: '#7C3AED',
+  red: '#CF2222',
+  cyan: '#0E7490',
+  gray: '#5F6876',
 };
 
 /** Knowledge Hub file types: PDFs red, notes green, images amber, links violet. */

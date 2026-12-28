@@ -2,7 +2,7 @@ import React, { useState } from 'react';
 import { Alert, ScrollView, StyleSheet, View } from 'react-native';
 import { useRouter } from 'expo-router';
 import { Icon, type IconName } from '../uni/Icon';
-import { LEAVE_COLOR, MarkSheet } from '../uni/MarkSheet';
+import { MarkSheet } from '../uni/MarkSheet';
 import { Card, T, Tap } from '../uni/primitives';
 import { tint, useUni } from '../uni/theme';
 import { setOccurrenceStatus } from '../../domains/academic/actions';
@@ -105,7 +105,7 @@ export function AttendLog({ data, course: c, history, nowMin, onChanged, toast }
   const chip = (x: Session): [string, string, IconName] => {
     if (!x.status) return ended(x) ? ['Not marked', p.warn, 'circle-dashed'] : ['Upcoming', p.muted, 'clock-3'];
     if (x.status === 'present') return ['Present', p.success, 'check'];
-    if (x.status === 'exempt') return ['On leave', LEAVE_COLOR, 'briefcase-medical'];
+    if (x.status === 'exempt') return ['On leave', p.leave, 'briefcase-medical'];
     if (x.status === 'absent') return ['Absent', p.danger, 'x'];
     return ['Off', p.off, 'circle-slash'];
   };
@@ -148,13 +148,13 @@ export function AttendLog({ data, course: c, history, nowMin, onChanged, toast }
         <View style={{ paddingTop: 4 }}>
           <View style={[styles.bar, { backgroundColor: p.surface }]}>
             <View style={{ width: W(att.attended), backgroundColor: p.success }} />
-            <View style={{ width: W(att.leave), backgroundColor: LEAVE_COLOR }} />
+            <View style={{ width: W(att.leave), backgroundColor: p.leave }} />
             <View style={{ width: W(att.absent), backgroundColor: p.danger }} />
           </View>
           <View style={[styles.tick, { left: `${c.target}%`, backgroundColor: p.text }]} />
         </View>
         <View style={{ flexDirection: 'row', gap: 6 }}>
-          {([['Present', att.attended, p.success, ''], ['On leave', att.leave, LEAVE_COLOR, 'not attended'], ['Absent', att.absent, p.danger, ''], ['Off', offCount, p.off, 'not counted']] as const).map(([l, n, col, s]) => (
+          {([['Present', att.attended, p.success, ''], ['On leave', att.leave, p.leave, 'not attended'], ['Absent', att.absent, p.danger, ''], ['Off', offCount, p.off, 'not counted']] as const).map(([l, n, col, s]) => (
             <View key={l} style={{ flex: 1, gap: 2 }}>
               <View style={{ flexDirection: 'row', alignItems: 'center', gap: 5 }}>
                 <View style={{ width: 8, height: 8, borderRadius: 2, backgroundColor: col }} />
@@ -194,7 +194,7 @@ export function AttendLog({ data, course: c, history, nowMin, onChanged, toast }
             <T w={800} size={15} style={{ marginTop: 2 }}>{`Today, ${clock(today.startTime!)}${today.endTime ? `–${clock(today.endTime)}` : ''} · ${TYPE_LABEL[today.componentType ?? ''] ?? 'Class'}`}</T>
           </View>
           <View style={{ flexDirection: 'row', gap: 6 }}>
-            {([['present', 'Present', 'check', p.success], ['absent', 'Absent', 'x', p.danger], ['exempt', 'On leave', 'briefcase-medical', LEAVE_COLOR], ['cancelled', 'Off', 'circle-slash', p.off]] as const).map(([s, l, icon, col]) => (
+            {([['present', 'Present', 'check', p.success], ['absent', 'Absent', 'x', p.danger], ['exempt', 'On leave', 'briefcase-medical', p.leave], ['cancelled', 'Off', 'circle-slash', p.off]] as const).map(([s, l, icon, col]) => (
               <Tap key={s} onPress={() => save(today, s, null)} accessibilityRole="button" accessibilityLabel={`Mark ${l}`}
                 style={[styles.quick, { backgroundColor: tint(col, 12) }]}>
                 <Icon name={icon} size={18} color={col} width={2.4} />
