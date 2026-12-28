@@ -32,7 +32,167 @@ export interface EffectiveOccurrence {
   unsure?: boolean;
 }
 
+export interface RunningScheduleInputs {
+  workspaceIds: Set<number>;
+  compWorkspaceMap: Map<number, number>;
+  recurringByDay: Map<number, (typeof recurringSchedules.$inferSelect)[]>;
+  recById: Map<number, typeof recurringSchedules.$inferSelect>;
+  ruleByDate: Map<string, typeof dayRules.$inferSelect>;
+  allExceptions: (typeof scheduleExceptions.$inferSelect)[];
+}
+
 export class CalendarService {
+  /**
+   * Loads the shared schedule tables once so callers like `reconcileAllMarks`
+   * can resolve running occurrence IDs across many date clusters without
+   * re-querying SQLite on every cluster.
+   */
+  static loadRunningScheduleInputs(
+    q: Q,
+    preloaded?: {
+      dayRules?: (typeof dayRules.$inferSelect)[];
+      scheduleExceptions?: (typeof scheduleExceptions.$inferSelect)[];
+    }
+  ): RunningScheduleInputs {
+    const allWorkspaces = q.select({ id: workspaces.id }).from(workspaces).all();
+    const allComponents = q
+      .select({ id: courseComponents.id, workspaceId: courseComponents.workspaceId })
+      .from(courseComponents)
+      .all();
+    const allRecurring = q.select().from(recurringSchedules).all();
+    const allDayRules = preloaded?.dayRules ?? q.select().from(dayRules).all();
+    const allExceptions = preloaded?.scheduleExceptions ?? q.select().from(scheduleExceptions).all();
+
+    const recurringByDay = new Map<number, (typeof recurringSchedules.$inferSelect)[]>();
+    const recById = new Map<number, typeof recurringSchedules.$inferSelect>();
+    for (const rec of allRecurring) {
+      recById.set(rec.id, rec);
+      const list = recurringByDay.get(rec.dayOfWeek);
+      if (list) list.push(rec);
+      else recurringByDay.set(rec.dayOfWeek, [rec]);
+    }
+
+    return {
+      workspaceIds: new Set(allWorkspaces.map((w) => w.id)),
+      compWorkspaceMap: new Map(allComponents.map((c) => [c.id, c.workspaceId])),
+      recurringByDay,
+      recById,
+      ruleByDate: new Map(allDayRules.map((r) => [r.date, r])),
+      allExceptions,
+    };
+  }
+
+  /**
+   * Computes the exact set of running occurrence IDs in `[startDateStr, endDateStr]`
+   * using preloaded `RunningScheduleInputs` (zero SQLite queries).
+   */
+  static runningOccurrenceIdsIn(
+    inputs: RunningScheduleInputs,
+    startDateStr: string,
+    endDateStr: string
+  ): Set<string> {
+    const start = parseLocalDate(startDateStr);
+    const end = parseLocalDate(endDateStr);
+    end.setHours(23, 59, 59, 999);
+
+    const occurrences: Array<{
+      id: string;
+      date: string;
+      isException: boolean;
+      _recurringScheduleId?: number;
+    }> = [];
+
+    const current = new Date(start);
+    while (current <= end) {
+      const currentDateStr = getLocalDateString(current);
+      const rule = inputs.ruleByDate.get(currentDateStr);
+      const currentDayOfWeek =
+        rule?.kind === 'off'
+          ? -1
+          : rule?.kind === 'follow' && rule.followsWeekday != null
+            ? rule.followsWeekday
+            : current.getDay();
+
+      const dayRecurring = inputs.recurringByDay.get(currentDayOfWeek);
+      if (dayRecurring) {
+        for (const rec of dayRecurring) {
+          if (rec.effectiveStartDate && currentDateStr < rec.effectiveStartDate) continue;
+          if (rec.effectiveEndDate && currentDateStr > rec.effectiveEndDate) continue;
+
+          const wsId = inputs.compWorkspaceMap.get(rec.componentId);
+          if (wsId === undefined || !inputs.workspaceIds.has(wsId)) continue;
+
+          occurrences.push({
+            id: `rec_${rec.id}_${currentDateStr}`,
+            date: currentDateStr,
+            isException: false,
+            _recurringScheduleId: rec.id,
+          });
+        }
+      }
+      current.setDate(current.getDate() + 1);
+    }
+
+    const isOff = (d: string) => inputs.ruleByDate.get(d)?.kind === 'off';
+
+    for (const ex of inputs.allExceptions) {
+      const matchesRange =
+        (ex.specificDate >= startDateStr && ex.specificDate <= endDateStr) ||
+        (ex.targetDate != null && ex.targetDate >= startDateStr && ex.targetDate <= endDateStr);
+      if (!matchesRange) continue;
+
+      if (ex.action === 'cancel') {
+        const index = occurrences.findIndex(
+          (o) =>
+            o._recurringScheduleId === ex.recurringScheduleId &&
+            o.date === ex.specificDate &&
+            !o.isException
+        );
+        if (index !== -1) occurrences.splice(index, 1);
+      } else if (ex.action === 'move' && ex.targetDate && ex.targetDate !== ex.specificDate) {
+        const index = occurrences.findIndex(
+          (o) =>
+            o._recurringScheduleId === ex.recurringScheduleId &&
+            o.date === ex.specificDate &&
+            !o.isException
+        );
+        if (index !== -1) occurrences.splice(index, 1);
+        const rec = ex.recurringScheduleId ? inputs.recById.get(ex.recurringScheduleId) : undefined;
+        const wsId = inputs.compWorkspaceMap.get(ex.componentId);
+        const inRange = ex.targetDate >= startDateStr && ex.targetDate <= endDateStr;
+        if (!rec || wsId === undefined || !inputs.workspaceIds.has(wsId) || !inRange || isOff(ex.targetDate)) {
+          continue;
+        }
+        occurrences.push({
+          id: `rec_${rec.id}_${ex.specificDate}`,
+          date: ex.targetDate,
+          isException: true,
+        });
+      } else if (ex.action === 'move' || ex.action === 'replace') {
+        const index = occurrences.findIndex(
+          (o) =>
+            o._recurringScheduleId === ex.recurringScheduleId &&
+            o.date === ex.specificDate &&
+            !o.isException
+        );
+        if (index !== -1) {
+          occurrences[index].isException = true;
+        }
+      } else if (ex.action === 'extra') {
+        if (ex.specificDate < startDateStr || ex.specificDate > endDateStr || isOff(ex.specificDate)) continue;
+        const wsId = inputs.compWorkspaceMap.get(ex.componentId);
+        if (wsId === undefined || !inputs.workspaceIds.has(wsId)) continue;
+        occurrences.push({
+          id: `ex_${ex.id}`,
+          date: ex.specificDate,
+          isException: true,
+        });
+      }
+    }
+
+    return new Set(occurrences.map((o) => o.id));
+  }
+
   /**
    * Generates the effective schedule for a given date range by merging:
    * 1. Recurring schedules mapped to specific dates within the range.

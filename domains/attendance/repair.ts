@@ -47,14 +47,17 @@ export class AttendanceRepairService {
     };
 
     // Phase 0: Fix any blank occurrence_id values that slipped through
-    const allRows = await dbHandle.select().from(attendance).all();
-    for (const row of allRows) {
-      if (row.occurrenceId === '') {
-        await dbHandle.update(attendance)
-          .set({ occurrenceId: null })
-          .where(eq(attendance.id, row.id));
-        result.invalid_blank_identity++;
-      }
+    const blankRows = await dbHandle
+      .select({ id: attendance.id })
+      .from(attendance)
+      .where(eq(attendance.occurrenceId, ''))
+      .all();
+    if (blankRows.length > 0) {
+      await dbHandle
+        .update(attendance)
+        .set({ occurrenceId: null })
+        .where(eq(attendance.occurrenceId, ''));
+      result.invalid_blank_identity = blankRows.length;
     }
 
     // Phase 1: Find all legacy rows

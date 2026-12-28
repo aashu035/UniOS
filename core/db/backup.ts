@@ -3,6 +3,7 @@ import * as schema from './schema';
 import { atomic, type Tx } from './atomic';
 import { UniOSBackupV2, BACKUP_FORMAT_STRING, CURRENT_BACKUP_VERSION, CANONICAL_BACKUP_TABLES, BackupTableKey } from './backupSchema';
 import { sanitizeRestoredValues, validateBackupStructural, validateBackupRelational } from './backupValidation';
+import { Prefs } from '../settings/prefs';
 
 /**
  * Ensures that the provided data can be safely inserted.
@@ -112,4 +113,6 @@ export async function importBackup(jsonString: string): Promise<void> {
       }
     }
   });
+
+  Prefs.markStartupMaintenanceDirty();
 }
