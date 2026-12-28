@@ -24,11 +24,14 @@ export function Rise({ i = 0, style, children }: { i?: number; style?: StyleProp
   );
 }
 
-export function Card({ style, children, onPress, flat }: { style?: StyleProp<ViewStyle>; children: React.ReactNode; onPress?: () => void; flat?: boolean }) {
+type A11yProps = Pick<PressableProps, 'accessible' | 'accessibilityRole' | 'accessibilityLabel' | 'accessibilityHint' | 'accessibilityState'>;
+
+export function Card({ style, children, onPress, flat, accessible, accessibilityRole, accessibilityLabel, accessibilityHint, accessibilityState }: A11yProps & { style?: StyleProp<ViewStyle>; children: React.ReactNode; onPress?: () => void; flat?: boolean }) {
   const p = useUni();
   const base = [styles.card, { backgroundColor: p.elev, borderColor: p.hair }, !flat && shadow(p), style];
-  if (!onPress) return <View style={base}>{children}</View>;
-  return <Tap onPress={onPress} style={base} pressedStyle={{ opacity: 0.85 }}>{children}</Tap>;
+  const a11y = { accessible, accessibilityRole, accessibilityLabel, accessibilityHint, accessibilityState };
+  if (!onPress) return <View {...a11y} style={base}>{children}</View>;
+  return <Tap {...a11y} onPress={onPress} style={base} pressedStyle={{ opacity: 0.85 }}>{children}</Tap>;
 }
 
 /**
@@ -36,10 +39,18 @@ export function Card({ style, children, onPress, flat }: { style?: StyleProp<Vie
  * JSX transform drops function-form `style={({ pressed }) => ...}` on native,
  * which strips padding, background and row layout from the element.
  */
-export function Tap({ style, pressedStyle, onPressIn, onPressOut, ...rest }: PressableProps & { style?: StyleProp<ViewStyle>; pressedStyle?: ViewStyle }) {
+export function Tap({ style, pressedStyle, onPressIn, onPressOut, accessibilityRole, accessibilityState, disabled, onPress, ...rest }: PressableProps & { style?: StyleProp<ViewStyle>; pressedStyle?: ViewStyle }) {
   const [pressed, setPressed] = useState(false);
+  const role = accessibilityRole ?? (onPress ? 'button' : undefined);
+  const mergedState = disabled != null
+    ? { ...accessibilityState, disabled: accessibilityState?.disabled ?? Boolean(disabled) }
+    : accessibilityState;
   return (
     <Pressable {...rest}
+      onPress={onPress}
+      disabled={disabled}
+      accessibilityRole={role}
+      accessibilityState={mergedState}
       onPressIn={(e) => { setPressed(true); onPressIn?.(e); }}
       onPressOut={(e) => { setPressed(false); onPressOut?.(e); }}
       style={[style, pressed && (pressedStyle ?? { opacity: 0.7, transform: [{ scale: 0.97 }] })]} />
@@ -48,12 +59,14 @@ export function Tap({ style, pressedStyle, onPressIn, onPressOut, ...rest }: Pre
 
 export function RoundButton({ icon, onPress, size = 42, label, badge }: { icon: IconName; onPress?: () => void; size?: number; label: string; badge?: number }) {
   const p = useUni();
+  const a11yLabel = badge && badge > 0 ? `${label}, ${badge}` : label;
   return (
-    <Tap onPress={onPress} accessibilityRole="button" accessibilityLabel={label}
+    <Tap onPress={onPress} accessibilityRole="button" accessibilityLabel={a11yLabel}
       style={{ width: size, height: size, borderRadius: size / 2, backgroundColor: p.elev, borderWidth: 1, borderColor: p.hair, alignItems: 'center', justifyContent: 'center' }}>
       <Icon name={icon} size={size > 40 ? 19 : 18} color={p.text} />
-      {badge ? (
-        <View style={[styles.badge, { backgroundColor: p.danger, borderColor: p.bg }]}>
+      {badge && badge > 0 ? (
+        <View accessible={false} accessibilityElementsHidden importantForAccessibility="no-hide-descendants"
+          style={[styles.badge, { backgroundColor: p.danger, borderColor: p.bg }]}>
           <T w={700} c="#fff" size={10}>{badge > 9 ? '9+' : badge}</T>
         </View>
       ) : null}
@@ -100,25 +113,33 @@ export function LargeTitle({ eyebrow, title, right }: { eyebrow: string; title: 
   );
 }
 
-export function SectionTitle({ title, action, onAction, style }: { title: string; action?: string; onAction?: () => void; style?: StyleProp<ViewStyle> }) {
+export function SectionTitle({ title, action, onAction, style, accessibilityRole, accessibilityLabel, accessibilityHint }: Pick<PressableProps, 'accessibilityRole' | 'accessibilityLabel' | 'accessibilityHint'> & { title: string; action?: string; onAction?: () => void; style?: StyleProp<ViewStyle> }) {
   const p = useUni();
   return (
     <View style={[styles.sectionRow, style]}>
       <T w={800} size={17} style={{ letterSpacing: -0.3 }}>{title}</T>
       {action ? (
-        <Tap onPress={onAction} hitSlop={8}><T w={600} c={onAction ? p.primary : p.muted} size={12.5}>{action}</T></Tap>
+        <Tap onPress={onAction} hitSlop={8} accessibilityRole={accessibilityRole} accessibilityLabel={accessibilityLabel} accessibilityHint={accessibilityHint}><T w={600} c={onAction ? p.primary : p.muted} size={12.5}>{action}</T></Tap>
       ) : null}
     </View>
   );
 }
 
-export function Pill({ label, bg, fg, onPress, border }: { label: string; bg: string; fg: string; onPress?: () => void; border?: string }) {
+export function Pill({ label, bg, fg, onPress, border, selected, accessibilityRole, accessibilityLabel, accessibilityHint, accessibilityState }: Pick<PressableProps, 'accessibilityRole' | 'accessibilityLabel' | 'accessibilityHint' | 'accessibilityState'> & { label: string; bg: string; fg: string; onPress?: () => void; border?: string; selected?: boolean }) {
   const body = (
     <View style={{ paddingVertical: 7, paddingHorizontal: 13, borderRadius: 999, backgroundColor: bg, borderWidth: border ? 1 : 0, borderColor: border }}>
       <T w={700} c={fg} size={13}>{label}</T>
     </View>
   );
-  return onPress ? <Tap onPress={onPress}>{body}</Tap> : body;
+  if (!onPress) return body;
+  const state = selected !== undefined
+    ? { ...accessibilityState, selected: accessibilityState?.selected ?? selected }
+    : accessibilityState;
+  return (
+    <Tap onPress={onPress} accessibilityRole={accessibilityRole ?? 'button'} accessibilityLabel={accessibilityLabel ?? label} accessibilityHint={accessibilityHint} accessibilityState={state}>
+      {body}
+    </Tap>
+  );
 }
 
 export function Chip({ label, color, bg }: { label: string; color: string; bg: string }) {
@@ -203,11 +224,11 @@ export function Ring({ size, stroke, pct, color, track, marker, markerColor, chi
 export function Segmented<K extends string>({ items, value, onChange }: { items: Array<[K, string]>; value: K; onChange: (k: K) => void }) {
   const p = useUni();
   return (
-    <View style={{ flexDirection: 'row', gap: 2, padding: 4, borderRadius: 14, backgroundColor: p.surface }}>
+    <View accessibilityRole="tablist" style={{ flexDirection: 'row', gap: 2, padding: 4, borderRadius: 14, backgroundColor: p.surface }}>
       {items.map(([k, l]) => {
         const on = k === value;
         return (
-          <Pressable key={k} onPress={() => onChange(k)} style={[{ flex: 1, paddingVertical: 8, borderRadius: 10, alignItems: 'center' }, on && { backgroundColor: p.elev, ...shadow(p), shadowOpacity: 0.1, shadowRadius: 3, shadowOffset: { width: 0, height: 1 } }]}>
+          <Pressable key={k} onPress={() => onChange(k)} accessibilityRole="tab" accessibilityState={{ selected: on }} style={[{ flex: 1, paddingVertical: 8, borderRadius: 10, alignItems: 'center' }, on && { backgroundColor: p.elev, ...shadow(p), shadowOpacity: 0.1, shadowRadius: 3, shadowOffset: { width: 0, height: 1 } }]}>
             <T w={700} c={on ? p.text : p.muted} size={12.5}>{l}</T>
           </Pressable>
         );

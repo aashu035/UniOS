@@ -1,9 +1,9 @@
-import React, { useCallback, useEffect, useState } from 'react';
-import { Platform, Pressable, StyleSheet, View } from 'react-native';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { AccessibilityInfo, BackHandler, findNodeHandle, Modal, Platform, Pressable, StyleSheet, View } from 'react-native';
 import type { BottomTabBarProps } from 'expo-router/tabs';
 import { useRouter } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import Animated, { FadeIn, FadeInDown, FadeOut, useAnimatedStyle, useSharedValue, withTiming, Easing } from 'react-native-reanimated';
+import Animated, { FadeInDown, useAnimatedStyle, useSharedValue, withTiming, Easing } from 'react-native-reanimated';
 import * as Haptics from 'expo-haptics';
 import { and, eq, isNotNull, lt } from 'drizzle-orm';
 import { db } from '../../core/db/client';
@@ -50,10 +50,27 @@ export function UniTabBar({ state, navigation }: BottomTabBarProps) {
   const [badge, setBadge] = useState(0);
   const [hint, setHint] = useState<{ text: string; route: string } | null>(null);
   const rot = useSharedValue(0);
+  const fabRef = useRef<React.ComponentRef<typeof Pressable>>(null);
+  const wasOpenRef = useRef(false);
 
   const active = state.routes[state.index]?.name;
   useEffect(() => { dueThisWeek().then(setBadge).catch(() => {}); }, [state.index]);
   useEffect(() => { rot.value = withTiming(open ? 45 : 0, { duration: 350, easing: Easing.bezier(0.2, 0.9, 0.25, 1) }); }, [open]);
+  useEffect(() => {
+    if (!open) return;
+    const sub = BackHandler.addEventListener('hardwareBackPress', () => {
+      setOpen(false);
+      return true;
+    });
+    return () => sub.remove();
+  }, [open]);
+  useEffect(() => {
+    if (wasOpenRef.current && !open) {
+      const tag = fabRef.current ? findNodeHandle(fabRef.current) : null;
+      if (tag != null) AccessibilityInfo.setAccessibilityFocus?.(tag);
+    }
+    wasOpenRef.current = open;
+  }, [open]);
   const fab = useAnimatedStyle(() => ({ transform: [{ rotate: `${rot.value}deg` }] }));
 
   const toggle = useCallback(() => {
@@ -73,52 +90,53 @@ export function UniTabBar({ state, navigation }: BottomTabBarProps) {
 
   return (
     <View pointerEvents="box-none" style={StyleSheet.absoluteFill}>
-      {open && (
-        <>
-          <Animated.View entering={FadeIn.duration(200)} exiting={FadeOut.duration(150)} style={[StyleSheet.absoluteFill, { backgroundColor: p.scrim }]}>
-            <Pressable style={{ flex: 1 }} onPress={() => setOpen(false)} accessibilityLabel="Close create menu" />
-          </Animated.View>
-          <Animated.View entering={FadeInDown.duration(320)} exiting={FadeOut.duration(120)}
-            style={[styles.sheet, { bottom: barH + 18, backgroundColor: p.elev }]}>
-            <View style={[styles.grabber, { backgroundColor: p.border }]} />
-            {hint && (
-              <Tap onPress={() => go(hint.route)} style={[styles.suggest, { backgroundColor: p.primarySoft }]}>
-                <View style={[styles.suggestIcon, { backgroundColor: '#16A34A' }]}><Icon name="check-check" size={19} color="#fff" /></View>
-                <View style={{ flex: 1 }}>
-                  <T w={800} c={p.primary} size={11.5} style={{ letterSpacing: 0.4 }}>SUGGESTED NOW</T>
-                  <T w={700} size={14} style={{ marginTop: 2, lineHeight: 19 }}>{hint.text}</T>
-                </View>
+      <Modal visible={open} transparent animationType="fade" statusBarTranslucent onRequestClose={() => setOpen(false)}>
+        {open && (
+          <>
+            <Pressable style={[StyleSheet.absoluteFill, { backgroundColor: p.scrim }]} onPress={() => setOpen(false)} accessibilityRole="button" accessibilityLabel="Close create menu" />
+            <Animated.View entering={FadeInDown.duration(320)} accessibilityViewIsModal
+              style={[styles.sheet, { bottom: barH + 18, backgroundColor: p.elev }]}>
+              <View accessible={false} accessibilityElementsHidden importantForAccessibility="no-hide-descendants" style={[styles.grabber, { backgroundColor: p.border }]} />
+              {hint && (
+                <Tap onPress={() => go(hint.route)} accessibilityRole="button" style={[styles.suggest, { backgroundColor: p.primarySoft }]}>
+                  <View style={[styles.suggestIcon, { backgroundColor: '#16A34A' }]}><Icon name="check-check" size={19} color="#fff" /></View>
+                  <View style={{ flex: 1 }}>
+                    <T w={800} c={p.primary} size={11.5} style={{ letterSpacing: 0.4 }}>SUGGESTED NOW</T>
+                    <T w={700} size={14} style={{ marginTop: 2, lineHeight: 19 }}>{hint.text}</T>
+                  </View>
+                </Tap>
+              )}
+              <View style={styles.grid}>
+                {ACTIONS.map((a, i) => (
+                  <Animated.View key={a.label} entering={FadeInDown.delay(60 + i * 40).duration(380)} style={styles.cell}>
+                    <Tap onPress={() => go(a.href)} accessibilityRole="button" style={[styles.action, { backgroundColor: p.surface }]}>
+                      <View style={[styles.actionIcon, { backgroundColor: a.color }]}><Icon name={a.icon} size={20} color="#fff" /></View>
+                      <T w={700} size={12} style={{ textAlign: 'center', lineHeight: 15 }}>{a.label}</T>
+                    </Tap>
+                  </Animated.View>
+                ))}
+              </View>
+              <Tap onPress={() => go('/course/setup')} accessibilityRole="button" style={styles.addCourse}>
+                <Icon name="book-plus" size={18} color={p.text} />
+                <T w={700} size={14} style={{ flex: 1 }}>Add a new course</T>
+                <Icon name="chevron-right" size={18} color={p.muted} />
               </Tap>
-            )}
-            <View style={styles.grid}>
-              {ACTIONS.map((a, i) => (
-                <Animated.View key={a.label} entering={FadeInDown.delay(60 + i * 40).duration(380)} style={styles.cell}>
-                  <Tap onPress={() => go(a.href)} accessibilityRole="button" style={[styles.action, { backgroundColor: p.surface }]}>
-                    <View style={[styles.actionIcon, { backgroundColor: a.color }]}><Icon name={a.icon} size={20} color="#fff" /></View>
-                    <T w={700} size={12} style={{ textAlign: 'center', lineHeight: 15 }}>{a.label}</T>
-                  </Tap>
-                </Animated.View>
-              ))}
-            </View>
-            <Tap onPress={() => go('/course/setup')} style={styles.addCourse}>
-              <Icon name="book-plus" size={18} color={p.text} />
-              <T w={700} size={14} style={{ flex: 1 }}>Add a new course</T>
-              <Icon name="chevron-right" size={18} color={p.muted} />
-            </Tap>
-          </Animated.View>
-        </>
-      )}
+            </Animated.View>
+          </>
+        )}
+      </Modal>
 
       <View style={[styles.wrap, { height: barH + 10 }]} pointerEvents="box-none">
-        <View style={[styles.bar, { height: barH, backgroundColor: p.glass, borderTopColor: p.hair, paddingBottom: Math.max(insets.bottom, 12) }]}>
+        <View accessibilityRole="tablist" style={[styles.bar, { height: barH, backgroundColor: p.glass, borderTopColor: p.hair, paddingBottom: Math.max(insets.bottom, 12) }]}>
           {ORDER.map((name, i) => {
             if (!name) return <View key="gap" style={{ flex: 1 }} />;
             const route = state.routes.find((r) => r.name === name);
             if (!route) return <View key={name} style={{ flex: 1 }} />;
             const on = active === name;
             const c = on ? p.primary : p.muted;
+            const tabLabel = name === 'work' && badge > 0 ? `${TABS[name].label}, ${badge} due` : TABS[name].label;
             return (
-              <Pressable key={name} style={styles.tab} accessibilityRole="tab" accessibilityState={{ selected: on }} accessibilityLabel={TABS[name].label}
+              <Pressable key={name} style={styles.tab} accessibilityRole="tab" accessibilityState={{ selected: on }} accessibilityLabel={tabLabel}
                 onPress={() => {
                   setOpen(false);
                   const e = navigation.emit({ type: 'tabPress', target: route.key, canPreventDefault: true });
@@ -129,13 +147,13 @@ export function UniTabBar({ state, navigation }: BottomTabBarProps) {
                 </View>
                 <T w={600} c={c} size={11}>{TABS[name].label}</T>
                 {name === 'work' && badge > 0 ? (
-                  <View style={[styles.badge, { backgroundColor: p.danger, borderColor: p.bg }]}><T w={700} c="#fff" size={10}>{badge > 9 ? '9+' : badge}</T></View>
+                  <View accessible={false} accessibilityElementsHidden importantForAccessibility="no-hide-descendants" style={[styles.badge, { backgroundColor: p.danger, borderColor: p.bg }]}><T w={700} c="#fff" size={10}>{badge > 9 ? '9+' : badge}</T></View>
                 ) : null}
               </Pressable>
             );
           })}
         </View>
-        <Pressable onPress={toggle} accessibilityRole="button" accessibilityLabel={open ? 'Close create menu' : 'Create'}
+        <Pressable ref={fabRef} onPress={toggle} accessibilityRole="button" accessibilityState={{ expanded: open }} accessibilityLabel={open ? 'Close create menu' : 'Create'}
           style={[styles.fab, { backgroundColor: p.primary, borderColor: p.bg, shadowColor: p.primary }]}>
           <Animated.View style={fab}><Icon name="plus" size={26} color="#fff" width={2.4} /></Animated.View>
         </Pressable>

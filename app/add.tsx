@@ -264,7 +264,7 @@ export default function AddScreen() {
 
   return (
     <View style={{ flex: 1 }}>
-      {dim ? <Animated.View entering={FadeIn.duration(180)} style={[StyleSheet.absoluteFill, { backgroundColor: p.scrim }]}><Pressable style={{ flex: 1 }} onPress={close} accessibilityLabel="Close" /></Animated.View> : null}
+      {dim ? <Animated.View entering={FadeIn.duration(180)} style={[StyleSheet.absoluteFill, { backgroundColor: p.scrim }]}><Pressable style={{ flex: 1 }} onPress={close} accessibilityRole="button" accessibilityLabel="Close" /></Animated.View> : null}
 
       {mode === 'menu' ? (
         <Animated.View entering={SlideInDown.duration(260)} style={[sheetBase, { paddingHorizontal: 14, gap: 2 }]}>

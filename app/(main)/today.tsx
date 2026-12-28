@@ -119,7 +119,7 @@ export default function Today() {
             {blocks.map((b, i) => {
               const on = i === sel;
               return (
-                <Tap key={i} onPress={() => setDay(i)} accessibilityLabel={`${dayName(addDays(monday, i), true)}: ${b.length} items`}
+                <Tap key={i} onPress={() => setDay(i)} accessibilityState={{ selected: on }} accessibilityLabel={`${dayName(addDays(monday, i), true)}: ${b.length} items`}
                   style={[styles.weekDay, { backgroundColor: on ? p.primarySoft : 'transparent' }]}>
                   <View style={styles.weekStack}>
                     {b.slice(0, 5).map((k, j) => <GrowColumn key={j} height={16} color={BLOCK[k]} d={j} style={{ marginTop: 3 }} />)}

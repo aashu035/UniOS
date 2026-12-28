@@ -87,7 +87,7 @@ export function AlertDeck({ cards, onOpen }: { cards: DeckCard[]; onOpen: (i: nu
       {n > 1 && (
         <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, paddingHorizontal: 24, marginTop: -2 }}>
           {cards.map((c, i) => (
-            <Pressable key={c.key} onPress={() => setTop(i)} hitSlop={6} accessibilityLabel={`Show alert ${i + 1}`}>
+            <Pressable key={c.key} onPress={() => setTop(i)} hitSlop={6} accessibilityRole="button" accessibilityState={{ selected: i === top }} accessibilityLabel={`Show alert ${i + 1}`}>
               <View style={{ height: 6, width: i === top ? 18 : 6, borderRadius: 3, backgroundColor: i === top ? p.primary : p.border }} />
             </Pressable>
           ))}

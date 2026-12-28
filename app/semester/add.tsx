@@ -104,7 +104,7 @@ export default function SemesterForm() {
       </View>
 
       <Field label="Name (optional)">
-        <Input value={d.name} onChangeText={(v) => setD((x) => ({ ...x, name: v.slice(0, 40) }))} placeholder={`e.g. Semester ${n || 6} or Summer term`} style={{ minHeight: 50, borderRadius: 13 }} />
+        <Input value={d.name} onChangeText={(v) => setD((x) => ({ ...x, name: v.slice(0, 40) }))} placeholder={`e.g. Semester ${n || 6} or Summer term`} accessibilityLabel="Semester name (optional)" style={{ minHeight: 50, borderRadius: 13 }} />
       </Field>
 
       <View style={{ gap: 6 }}>

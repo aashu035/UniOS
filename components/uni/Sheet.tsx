@@ -21,9 +21,9 @@ export function Sheet({ visible, onClose, title, text, rows, buttons, children }
   const insets = useSafeAreaInsets();
   return (
     <Modal visible={visible} transparent animationType="slide" statusBarTranslucent onRequestClose={onClose}>
-      <Pressable style={[StyleSheet.absoluteFill, { backgroundColor: p.scrim }]} onPress={onClose} accessibilityLabel="Close" />
-      <View style={[styles.sheet, { backgroundColor: p.elev, paddingBottom: 18 + insets.bottom }]}>
-        <View style={[styles.grip, { backgroundColor: p.border }]} />
+      <Pressable style={[StyleSheet.absoluteFill, { backgroundColor: p.scrim }]} onPress={onClose} accessibilityRole="button" accessibilityLabel="Close" />
+      <View accessibilityViewIsModal style={[styles.sheet, { backgroundColor: p.elev, paddingBottom: 18 + insets.bottom }]}>
+        <View accessible={false} accessibilityElementsHidden importantForAccessibility="no-hide-descendants" style={[styles.grip, { backgroundColor: p.border }]} />
         {title ? (
           <View style={{ paddingHorizontal: 6 }}>
             <T w={800} size={18} style={{ letterSpacing: -0.3 }}>{title}</T>
