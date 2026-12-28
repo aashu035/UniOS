@@ -466,6 +466,7 @@ export async function loadWindow(
   workspaceId?: number,
   baseSnapshot?: Snapshot,
 ): Promise<Occ[]> {
+  if (from > to) return [];
   if (baseSnapshot) {
     if (from >= baseSnapshot.from && to <= baseSnapshot.to) {
       return baseSnapshot.occurrences.filter(

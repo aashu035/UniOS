@@ -16,7 +16,6 @@ import {
   shortDate, weekBlocks, type Block,
 } from '../../domains/academic/logic';
 import type { Occ, Snapshot } from '../../domains/academic/snapshot';
-import { NotificationRepository } from '../../domains/notification/repository';
 import { NotificationService } from '../../domains/notification/service';
 
 const BLOCK: Record<Block, string> = { c: hue.blue, l: hue.green, t: hue.amber };
@@ -35,12 +34,8 @@ export default function Today() {
   // Only refresh the unread count if rows were actually created or pruned.
   useEffect(() => {
     let active = true;
-    Promise.allSettled([NotificationService.onLaunchScan(), NotificationService.cleanup(30)]).then(([scan, clean]) => {
-      const created = scan.status === 'fulfilled' ? scan.value : 0;
-      const deleted = clean.status === 'fulfilled' ? clean.value.length : 0;
-      if (created > 0 || deleted > 0) {
-        NotificationRepository.countUnread().then((n) => { if (active) setUnreadOverride(n); }).catch(() => {});
-      }
+    NotificationService.syncOnLaunch(30).then(({ unread }) => {
+      if (active && unread !== null) setUnreadOverride(unread);
     });
     return () => { active = false; };
   }, []);

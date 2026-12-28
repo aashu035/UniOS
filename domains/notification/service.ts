@@ -111,6 +111,25 @@ export class NotificationService {
       return [];
     }
   }
+
+  /**
+   * Launch-time notification sync used by Today: scans overdue tasks and prunes
+   * expired notifications, and only queries unread count when rows were actually
+   * created or deleted. Returns `unread: null` on no-op so callers skip redundant refreshes.
+   */
+  static async syncOnLaunch(daysAgo = 30): Promise<{ created: number; deleted: number; unread: number | null }> {
+    const [scan, clean] = await Promise.allSettled([
+      NotificationService.onLaunchScan(),
+      NotificationService.cleanup(daysAgo),
+    ]);
+    const created = scan.status === 'fulfilled' ? scan.value : 0;
+    const deleted = clean.status === 'fulfilled' ? clean.value.length : 0;
+    if (created > 0 || deleted > 0) {
+      const unread = await NotificationRepository.countUnread().catch(() => null);
+      return { created, deleted, unread };
+    }
+    return { created, deleted, unread: null };
+  }
 }
 
 
