@@ -1,12 +1,13 @@
-import { unzipSync, strFromU8 } from 'fflate';
+import { Unzip, UnzipInflate, strFromU8 } from 'fflate';
 import { attr, kid, kids, parseXml, walk, type XNode } from '../../core/fs/xml';
 
 /**
  * The simplified in-app views of Word, Excel and PowerPoint files (design
  * UniFile, handoff §2). Each reader takes the file's bytes and returns plain
  * data. The files are untrusted (a classmate can share one), so:
- *  - a part is only unzipped if its declared size is under MAX_PART, and the
- *    whole archive is refused above MAX_TOTAL (zip bombs);
+ *  - parts are streamed sequentially in bounded chunks and refused whenever
+ *    actual extracted bytes exceed MAX_PART or MAX_TOTAL, or entry counts
+ *    exceed MAX_ENTRIES / MAX_PARTS (zip bombs);
  *  - nothing is fetched, run or expanded (see core/fs/xml.ts);
  *  - rows, columns, slides and blocks are capped.
  * Anything it cannot read throws `OfficeError`, which the viewer shows as
@@ -17,6 +18,9 @@ export class OfficeError extends Error { constructor(m: string) { super(m); this
 export const MAX_FILE = 25 * 1024 * 1024;
 const MAX_PART = 20 * 1024 * 1024;
 const MAX_TOTAL = 60 * 1024 * 1024;
+const MAX_ENTRIES = 5000;
+const MAX_PARTS = 1000;
+const CHUNK_SIZE = 4 * 1024;
 export const MAX_ROWS = 1000;
 const MAX_COLS = 60;
 const MAX_BLOCKS = 5000;
@@ -24,20 +28,83 @@ const MAX_SLIDES = 300;
 
 type Parts = Record<string, Uint8Array>;
 
+function concatChunks(chunks: Uint8Array[], totalLength: number): Uint8Array {
+  if (chunks.length === 0) return new Uint8Array(0);
+  if (chunks.length === 1) return chunks[0];
+  const out = new Uint8Array(totalLength);
+  let offset = 0;
+  for (const chunk of chunks) {
+    out.set(chunk, offset);
+    offset += chunk.length;
+  }
+  return out;
+}
+
 /** Unzip only the parts the viewer needs, refusing archives that expand too far. */
 function open(bytes: Uint8Array, want: (name: string) => boolean): Parts {
   if (bytes.length > MAX_FILE) throw new OfficeError('File is too large for the simplified view');
+  const parts: Parts = {};
+  const seen = new Set<string>();
+  let entries = 0;
+  let matched = 0;
   let total = 0;
-  try {
-    return unzipSync(bytes, {
-      filter: (f) => {
-        if (!want(f.name)) return false;
-        if (f.originalSize > MAX_PART) throw new OfficeError('A part of the file is too large');
-        total += f.originalSize;
+  let inFlight = 0;
+
+  const unzipper = new Unzip((file) => {
+    entries++;
+    if (entries > MAX_ENTRIES) throw new OfficeError('Too many entries in this file');
+    if (!want(file.name)) return;
+    matched++;
+    if (matched > MAX_PARTS) throw new OfficeError('Too many parts in this file');
+    if (seen.has(file.name)) throw new OfficeError('Not a valid Office file');
+    seen.add(file.name);
+
+    if (
+      file.compression === 0 &&
+      file.size !== undefined &&
+      file.originalSize !== undefined &&
+      file.size !== file.originalSize
+    ) {
+      throw new OfficeError('Not a valid Office file');
+    }
+    if (
+      (file.size !== undefined && file.size > MAX_PART) ||
+      (file.originalSize !== undefined && file.originalSize > MAX_PART)
+    ) {
+      throw new OfficeError('A part of the file is too large');
+    }
+    if (file.originalSize !== undefined && total + file.originalSize > MAX_TOTAL) {
+      throw new OfficeError('The file expands too far');
+    }
+
+    const chunks: Uint8Array[] = [];
+    let partSize = 0;
+    inFlight++;
+    file.ondata = (err, dat, final) => {
+      if (err) throw err;
+      if (dat && dat.length) {
+        partSize += dat.length;
+        if (partSize > MAX_PART) throw new OfficeError('A part of the file is too large');
+        total += dat.length;
         if (total > MAX_TOTAL) throw new OfficeError('The file expands too far');
-        return true;
-      },
-    });
+        chunks.push(dat);
+      }
+      if (final) {
+        parts[file.name] = concatChunks(chunks, partSize);
+        inFlight--;
+      }
+    };
+    file.start();
+  });
+  unzipper.register(UnzipInflate);
+
+  try {
+    for (let offset = 0; offset < bytes.length; offset += CHUNK_SIZE) {
+      const end = Math.min(offset + CHUNK_SIZE, bytes.length);
+      unzipper.push(bytes.subarray(offset, end), end === bytes.length);
+    }
+    if (entries === 0 || inFlight > 0) throw new OfficeError('Not a valid Office file');
+    return parts;
   } catch (e) {
     if (e instanceof OfficeError) throw e;
     throw new OfficeError('Not a valid Office file');

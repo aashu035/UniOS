@@ -1,6 +1,6 @@
 import fs from 'fs';
 import path from 'path';
-import { zipSync, strToU8 } from 'fflate';
+import { deflateSync, zipSync, strToU8 } from 'fflate';
 import { parseXml, decodeEntities } from '../core/fs/xml';
 import { cellRef, excelDate, MAX_ROWS, numberText, OfficeError, readCsv, readDocx, readPptx, readXlsx } from '../domains/resource/office';
 
@@ -146,5 +146,183 @@ describe('PowerPoint', () => {
   it('refuses a file with no slides', () => {
     expect(() => readPptx(zipSync({ 'ppt/presentation.xml': strToU8('<presentation/>') }))).toThrow('No slides');
     expect(() => readPptx(fx('sample.docx'))).toThrow('No presentation');
+  });
+});
+
+describe('ZIP bomb hardening', () => {
+  const u16 = (v: number) => [v & 0xff, (v >>> 8) & 0xff];
+  const u32 = (v: number) => [v & 0xff, (v >>> 8) & 0xff, (v >>> 16) & 0xff, (v >>> 24) & 0xff];
+  const concat = (parts: Uint8Array[]): Uint8Array => {
+    const out = new Uint8Array(parts.reduce((sum, p) => sum + p.length, 0));
+    let off = 0;
+    for (const p of parts) { out.set(p, off); off += p.length; }
+    return out;
+  };
+  const makeLocalHeader = (name: Uint8Array, compressedSize: number, originalSize: number, compression = 0, flags = 0) => new Uint8Array([
+    0x50, 0x4b, 0x03, 0x04, // local file header signature
+    ...u16(20),             // version needed
+    ...u16(flags),          // general purpose bit flag
+    ...u16(compression),    // compression method
+    0, 0, 0, 0,             // mod time/date
+    0, 0, 0, 0,             // crc32
+    ...u32(compressedSize),
+    ...u32(originalSize),
+    ...u16(name.length),
+    ...u16(0),              // extra length
+    ...name,
+  ]);
+  const makeCentralHeader = (name: Uint8Array, compressedSize: number, originalSize: number, localOffset: number, compression = 0, flags = 0) => new Uint8Array([
+    0x50, 0x4b, 0x01, 0x02, // central directory signature
+    ...u16(20), ...u16(20), // versions
+    ...u16(flags),
+    ...u16(compression),
+    0, 0, 0, 0,             // mod time/date
+    0, 0, 0, 0,             // crc32
+    ...u32(compressedSize),
+    ...u32(originalSize),
+    ...u16(name.length),
+    ...u16(0), ...u16(0),   // extra, comment length
+    ...u16(0), ...u16(0),   // disk start, internal attrs
+    0, 0, 0, 0,             // external attrs
+    ...u32(localOffset),
+    ...name,
+  ]);
+  const makeDataDescriptor = (compressedSize: number, originalSize: number) => new Uint8Array([
+    0x50, 0x4b, 0x07, 0x08, // data descriptor signature
+    0, 0, 0, 0,             // crc32
+    ...u32(compressedSize),
+    ...u32(originalSize),
+  ]);
+  const makeEocd = (entryCount: number, cdSize: number, cdOffset: number) => new Uint8Array([
+    0x50, 0x4b, 0x05, 0x06, // end of central directory signature
+    0, 0, 0, 0,             // disk numbers
+    ...u16(entryCount),
+    ...u16(entryCount),
+    ...u32(cdSize),
+    ...u32(cdOffset),
+    0, 0,                   // comment length
+  ]);
+  const buildZip = (entries: Array<{ name: string; data: Uint8Array; compression?: number; declaredSize?: number; declaredOriginalSize?: number; flags?: number; withDescriptor?: boolean }>) => {
+    const localParts: Uint8Array[] = [];
+    const cdParts: Uint8Array[] = [];
+    let offset = 0;
+    for (const e of entries) {
+      const name = strToU8(e.name);
+      const cmp = e.compression ?? 0;
+      const flags = e.flags ?? 0;
+      const compSize = e.declaredSize ?? e.data.length;
+      const origSize = e.declaredOriginalSize ?? e.data.length;
+      const lh = makeLocalHeader(name, e.withDescriptor ? 0 : compSize, e.withDescriptor ? 0 : origSize, cmp, flags);
+      localParts.push(lh, e.data);
+      const dd = e.withDescriptor ? makeDataDescriptor(compSize, origSize) : new Uint8Array(0);
+      if (dd.length) localParts.push(dd);
+      cdParts.push(makeCentralHeader(name, compSize, origSize, offset, cmp, flags));
+      offset += lh.length + e.data.length + dd.length;
+    }
+    const cd = concat(cdParts);
+    return concat([...localParts, cd, makeEocd(entries.length, cd.length, offset)]);
+  };
+
+  it('blocks spoofed STORE entries and overlapping central directory entries exceeding MAX_TOTAL', () => {
+    const wbXml = strToU8('<workbook xmlns:r="x"><sheets><sheet name="S1" sheetId="1" r:id="rId1"/></sheets></workbook>');
+    const relsXml = strToU8('<Relationships><Relationship Id="rId1" Type="http://x/worksheet" Target="worksheets/s1.xml"/></Relationships>');
+    const sheetXml = strToU8(`<worksheet><sheetData>${' '.repeat(1024 * 1024)}</sheetData></worksheet>`);
+
+    const localParts: Uint8Array[] = [];
+    const cdParts: Uint8Array[] = [];
+    let offset = 0;
+    const addLocal = (nameStr: string, data: Uint8Array, origSize: number) => {
+      const name = strToU8(nameStr);
+      const lh = makeLocalHeader(name, data.length, origSize, 0);
+      const start = offset;
+      localParts.push(lh, data);
+      offset += lh.length + data.length;
+      return { name, start };
+    };
+    const wb = addLocal('xl/workbook.xml', wbXml, wbXml.length);
+    cdParts.push(makeCentralHeader(wb.name, wbXml.length, wbXml.length, wb.start, 0));
+    const rels = addLocal('xl/_rels/workbook.xml.rels', relsXml, relsXml.length);
+    cdParts.push(makeCentralHeader(rels.name, relsXml.length, relsXml.length, rels.start, 0));
+    const sheet = addLocal('xl/worksheets/s1.xml', sheetXml, 0);
+    for (let i = 1; i <= 65; i++) {
+      const name = strToU8(`xl/worksheets/s${i}.xml`);
+      cdParts.push(makeCentralHeader(name, sheetXml.length, 0, sheet.start, 0));
+    }
+    const cd = concat(cdParts);
+    const craftedXlsx = concat([...localParts, cd, makeEocd(cdParts.length, cd.length, offset)]);
+    expect(() => readXlsx(craftedXlsx)).toThrow(OfficeError);
+
+    const craftedDocx = buildZip([
+      { name: 'word/document.xml', data: strToU8('<document><body/></document>'), compression: 0, declaredOriginalSize: 0 },
+    ]);
+    expect(() => readDocx(craftedDocx)).toThrow(OfficeError);
+
+    const craftedPptx = buildZip([
+      { name: 'ppt/presentation.xml', data: strToU8('<presentation/>'), compression: 0, declaredOriginalSize: 0 },
+    ]);
+    expect(() => readPptx(craftedPptx)).toThrow(OfficeError);
+  });
+
+  it('blocks DEFLATE bombs with spoofed small originalSize exceeding MAX_PART across all Office readers', () => {
+    const bombDeflated = deflateSync(new Uint8Array(21 * 1024 * 1024));
+    expect(bombDeflated.length).toBeLessThan(100_000);
+
+    const xlsxBomb = buildZip([
+      { name: 'xl/workbook.xml', data: strToU8('<workbook/>') },
+      { name: 'xl/worksheets/sheet1.xml', data: bombDeflated, compression: 8, declaredOriginalSize: 16 },
+    ]);
+    expect(() => readXlsx(xlsxBomb)).toThrow(OfficeError);
+    expect(() => readXlsx(xlsxBomb)).toThrow('A part of the file is too large');
+
+    const docxBomb = buildZip([
+      { name: 'word/document.xml', data: bombDeflated, compression: 8, declaredOriginalSize: 16 },
+    ]);
+    expect(() => readDocx(docxBomb)).toThrow(OfficeError);
+    expect(() => readDocx(docxBomb)).toThrow('A part of the file is too large');
+
+    const pptxBomb = buildZip([
+      { name: 'ppt/presentation.xml', data: strToU8('<presentation/>') },
+      { name: 'ppt/slides/slide1.xml', data: bombDeflated, compression: 8, declaredOriginalSize: 16 },
+    ]);
+    expect(() => readPptx(pptxBomb)).toThrow(OfficeError);
+    expect(() => readPptx(pptxBomb)).toThrow('A part of the file is too large');
+  });
+
+  it('blocks multi-part DEFLATE bombs with spoofed originalSize exceeding MAX_TOTAL', () => {
+    const partDeflated = deflateSync(new Uint8Array(16 * 1024 * 1024));
+    const zip = buildZip([
+      { name: 'xl/workbook.xml', data: strToU8('<workbook/>') },
+      { name: 'xl/worksheets/sheet1.xml', data: partDeflated, compression: 8, declaredOriginalSize: 16 },
+      { name: 'xl/worksheets/sheet2.xml', data: partDeflated, compression: 8, declaredOriginalSize: 16 },
+      { name: 'xl/worksheets/sheet3.xml', data: partDeflated, compression: 8, declaredOriginalSize: 16 },
+      { name: 'xl/worksheets/sheet4.xml', data: partDeflated, compression: 8, declaredOriginalSize: 16 },
+    ]);
+    expect(() => readXlsx(zip)).toThrow('The file expands too far');
+  });
+
+  it('handles data-descriptor entries (bit 3) validly and still enforces actual byte limits', () => {
+    const docData = deflateSync(strToU8('<w:document><w:body><w:p><w:r><w:t>streamed</w:t></w:r></w:p></w:body></w:document>'));
+    const validStreamedDocx = buildZip([
+      { name: 'word/document.xml', data: docData, compression: 8, flags: 0x08, withDescriptor: true },
+    ]);
+    expect(txt((readDocx(validStreamedDocx).blocks[0] as any).runs)).toBe('streamed');
+
+    const bombDeflated = deflateSync(new Uint8Array(21 * 1024 * 1024));
+    const streamedBomb = buildZip([
+      { name: 'word/document.xml', data: bombDeflated, compression: 8, flags: 0x08, withDescriptor: true },
+    ]);
+    expect(() => readDocx(streamedBomb)).toThrow('A part of the file is too large');
+  });
+
+  it('rejects duplicate matched entry filenames and excessive entry counts', () => {
+    const doc = strToU8('<w:document><w:body><w:p><w:r><w:t>ok</w:t></w:r></w:p></w:body></w:document>');
+    const dupZip = buildZip([
+      { name: 'word/document.xml', data: doc },
+      { name: 'word/document.xml', data: doc },
+    ]);
+    expect(() => readDocx(dupZip)).toThrow(OfficeError);
+
+    const manyEntries = Array.from({ length: 5001 }, (_, i) => ({ name: `unused/${i}.txt`, data: new Uint8Array(0) }));
+    expect(() => readDocx(buildZip(manyEntries))).toThrow('Too many entries in this file');
   });
 });
