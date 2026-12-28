@@ -223,11 +223,13 @@ describe('ZIP bomb hardening', () => {
     return concat([...localParts, cd, makeEocd(entries.length, cd.length, offset)]);
   };
 
-  it('blocks spoofed STORE entries and overlapping central directory entries exceeding MAX_TOTAL', () => {
-    const wbXml = strToU8('<workbook xmlns:r="x"><sheets><sheet name="S1" sheetId="1" r:id="rId1"/></sheets></workbook>');
-    const relsXml = strToU8('<Relationships><Relationship Id="rId1" Type="http://x/worksheet" Target="worksheets/s1.xml"/></Relationships>');
-    const sheetXml = strToU8(`<worksheet><sheetData>${' '.repeat(1024 * 1024)}</sheetData></worksheet>`);
-
+  const buildOverlappingStoreZip = (
+    prefixEntries: Array<{ name: string; data: Uint8Array }>,
+    targetName: string,
+    targetData: Uint8Array,
+    cdNames: string[],
+    declaredOriginalSize = 0,
+  ) => {
     const localParts: Uint8Array[] = [];
     const cdParts: Uint8Array[] = [];
     let offset = 0;
@@ -239,40 +241,111 @@ describe('ZIP bomb hardening', () => {
       offset += lh.length + data.length;
       return { name, start };
     };
-    const wb = addLocal('xl/workbook.xml', wbXml, wbXml.length);
-    cdParts.push(makeCentralHeader(wb.name, wbXml.length, wbXml.length, wb.start, 0));
-    const rels = addLocal('xl/_rels/workbook.xml.rels', relsXml, relsXml.length);
-    cdParts.push(makeCentralHeader(rels.name, relsXml.length, relsXml.length, rels.start, 0));
-    const sheet = addLocal('xl/worksheets/s1.xml', sheetXml, 0);
-    for (let i = 1; i <= 65; i++) {
-      const name = strToU8(`xl/worksheets/s${i}.xml`);
-      cdParts.push(makeCentralHeader(name, sheetXml.length, 0, sheet.start, 0));
+    for (const p of prefixEntries) {
+      const added = addLocal(p.name, p.data, p.data.length);
+      cdParts.push(makeCentralHeader(added.name, p.data.length, p.data.length, added.start, 0));
+    }
+    const target = addLocal(targetName, targetData, declaredOriginalSize);
+    for (const cdName of cdNames) {
+      cdParts.push(makeCentralHeader(strToU8(cdName), targetData.length, declaredOriginalSize, target.start, 0));
     }
     const cd = concat(cdParts);
-    const craftedXlsx = concat([...localParts, cd, makeEocd(cdParts.length, cd.length, offset)]);
+    return concat([...localParts, cd, makeEocd(cdParts.length, cd.length, offset)]);
+  };
+
+  const padXmlToSize = (xmlBody: string, targetBytes: number): Uint8Array => {
+    const overhead = xmlBody.length + 7; // <!-- ... -->
+    if (targetBytes < overhead) throw new Error('targetBytes too small for XML body');
+    const padded = `${xmlBody}<!--${'a'.repeat(targetBytes - overhead)}-->`;
+    const bytes = strToU8(padded);
+    if (bytes.length !== targetBytes) throw new Error(`Expected ${targetBytes} bytes, got ${bytes.length}`);
+    return bytes;
+  };
+
+  const MAX_PART = 20 * 1024 * 1024;
+  const MAX_TOTAL = 60 * 1024 * 1024;
+
+  const validDocXml = strToU8('<w:document><w:body><w:p><w:r><w:t>streamed</w:t></w:r></w:p></w:body></w:document>');
+  const validWbXml = strToU8('<workbook xmlns:r="x"><sheets><sheet name="S1" sheetId="1" r:id="rId1"/></sheets></workbook>');
+  const validWbRelsXml = strToU8('<Relationships><Relationship Id="rId1" Type="http://x/worksheet" Target="worksheets/sheet1.xml"/></Relationships>');
+  const validSheetXml = strToU8('<worksheet><sheetData><row r="1"><c r="A1" t="inlineStr"><is><t>ok</t></is></c></row></sheetData></worksheet>');
+  const validPresXml = strToU8('<presentation xmlns:r="x"><sldIdLst><sldId id="256" r:id="rId1"/></sldIdLst></presentation>');
+  const validPresRelsXml = strToU8('<Relationships><Relationship Id="rId1" Type="http://x/slide" Target="slides/slide1.xml"/></Relationships>');
+  const validSlideXml = strToU8('<sld><cSld><spTree><sp><nvSpPr><nvPr><ph type="title"/></nvPr></nvSpPr><txBody><p><r><t>Hello</t></r></p></txBody></sp></spTree></cSld></sld>');
+
+  const bombDeflated21MiB = deflateSync(new Uint8Array(21 * 1024 * 1024), { level: 1 });
+  const partDeflated16MiB = deflateSync(new Uint8Array(16 * 1024 * 1024), { level: 1 });
+
+  it('blocks spoofed STORE entries (originalSize: 0 with large size) and 65+ overlapping central directory entries across all readers', () => {
+    const oneMiB = 1024 * 1024;
+    const largeSheet = strToU8(`<worksheet><sheetData>${' '.repeat(oneMiB)}</sheetData></worksheet>`);
+    const largeDoc = strToU8(`<w:document><w:body><w:p><w:r><w:t>${' '.repeat(oneMiB)}</w:t></w:r></w:p></w:body></w:document>`);
+    const largeSlide = strToU8(`<sld><cSld><spTree>${' '.repeat(oneMiB)}</spTree></cSld></sld>`);
+
+    // 65 overlapping central-directory entries pointing to the same 1 MiB local STORE entry (> MAX_TOTAL)
+    const craftedXlsx = buildOverlappingStoreZip(
+      [
+        { name: 'xl/workbook.xml', data: validWbXml },
+        { name: 'xl/_rels/workbook.xml.rels', data: validWbRelsXml },
+      ],
+      'xl/worksheets/sheet1.xml',
+      largeSheet,
+      Array.from({ length: 65 }, (_, i) => `xl/worksheets/sheet${i + 1}.xml`),
+      0,
+    );
     expect(() => readXlsx(craftedXlsx)).toThrow(OfficeError);
 
-    const craftedDocx = buildZip([
-      { name: 'word/document.xml', data: strToU8('<document><body/></document>'), compression: 0, declaredOriginalSize: 0 },
-    ]);
+    const craftedDocx = buildOverlappingStoreZip(
+      [],
+      'word/document.xml',
+      largeDoc,
+      Array.from({ length: 65 }, (_, i) => (i === 0 ? 'word/document.xml' : `word/doc${i}.xml`)),
+      0,
+    );
     expect(() => readDocx(craftedDocx)).toThrow(OfficeError);
 
-    const craftedPptx = buildZip([
-      { name: 'ppt/presentation.xml', data: strToU8('<presentation/>'), compression: 0, declaredOriginalSize: 0 },
-    ]);
+    const craftedPptx = buildOverlappingStoreZip(
+      [
+        { name: 'ppt/presentation.xml', data: validPresXml },
+        { name: 'ppt/_rels/presentation.xml.rels', data: validPresRelsXml },
+      ],
+      'ppt/slides/slide1.xml',
+      largeSlide,
+      Array.from({ length: 65 }, (_, i) => `ppt/slides/slide${i + 1}.xml`),
+      0,
+    );
     expect(() => readPptx(craftedPptx)).toThrow(OfficeError);
+
+    // Single spoofed STORE entry with non-zero mismatched originalSize (e.g., 16 vs 1 MiB)
+    expect(() => readXlsx(buildZip([
+      { name: 'xl/workbook.xml', data: validWbXml },
+      { name: 'xl/worksheets/sheet1.xml', data: largeSheet, compression: 0, declaredOriginalSize: 16 },
+    ]))).toThrow(OfficeError);
+    expect(() => readDocx(buildZip([
+      { name: 'word/document.xml', data: largeDoc, compression: 0, declaredOriginalSize: 16 },
+    ]))).toThrow(OfficeError);
+    expect(() => readPptx(buildZip([
+      { name: 'ppt/presentation.xml', data: validPresXml },
+      { name: 'ppt/slides/slide1.xml', data: largeSlide, compression: 0, declaredOriginalSize: 16 },
+    ]))).toThrow(OfficeError);
   });
 
-  it('blocks DEFLATE bombs with spoofed small originalSize exceeding MAX_PART across all Office readers', () => {
-    const bombDeflated = deflateSync(new Uint8Array(21 * 1024 * 1024));
+  it('blocks spoofed DEFLATE entries with tiny declared originalSize exceeding MAX_PART across all readers', () => {
+    const bombDeflated = bombDeflated21MiB;
     expect(bombDeflated.length).toBeLessThan(100_000);
 
-    const xlsxBomb = buildZip([
-      { name: 'xl/workbook.xml', data: strToU8('<workbook/>') },
+    const xlsxSheetBomb = buildZip([
+      { name: 'xl/workbook.xml', data: validWbXml },
       { name: 'xl/worksheets/sheet1.xml', data: bombDeflated, compression: 8, declaredOriginalSize: 16 },
     ]);
-    expect(() => readXlsx(xlsxBomb)).toThrow(OfficeError);
-    expect(() => readXlsx(xlsxBomb)).toThrow('A part of the file is too large');
+    expect(() => readXlsx(xlsxSheetBomb)).toThrow(OfficeError);
+    expect(() => readXlsx(xlsxSheetBomb)).toThrow('A part of the file is too large');
+
+    const xlsxSharedBomb = buildZip([
+      { name: 'xl/workbook.xml', data: validWbXml },
+      { name: 'xl/sharedStrings.xml', data: bombDeflated, compression: 8, declaredOriginalSize: 16 },
+    ]);
+    expect(() => readXlsx(xlsxSharedBomb)).toThrow('A part of the file is too large');
 
     const docxBomb = buildZip([
       { name: 'word/document.xml', data: bombDeflated, compression: 8, declaredOriginalSize: 16 },
@@ -280,49 +353,253 @@ describe('ZIP bomb hardening', () => {
     expect(() => readDocx(docxBomb)).toThrow(OfficeError);
     expect(() => readDocx(docxBomb)).toThrow('A part of the file is too large');
 
-    const pptxBomb = buildZip([
-      { name: 'ppt/presentation.xml', data: strToU8('<presentation/>') },
+    const docxNumberingBomb = buildZip([
+      { name: 'word/document.xml', data: validDocXml },
+      { name: 'word/numbering.xml', data: bombDeflated, compression: 8, declaredOriginalSize: 16 },
+    ]);
+    expect(() => readDocx(docxNumberingBomb)).toThrow('A part of the file is too large');
+
+    const pptxSlideBomb = buildZip([
+      { name: 'ppt/presentation.xml', data: validPresXml },
       { name: 'ppt/slides/slide1.xml', data: bombDeflated, compression: 8, declaredOriginalSize: 16 },
     ]);
-    expect(() => readPptx(pptxBomb)).toThrow(OfficeError);
-    expect(() => readPptx(pptxBomb)).toThrow('A part of the file is too large');
+    expect(() => readPptx(pptxSlideBomb)).toThrow(OfficeError);
+    expect(() => readPptx(pptxSlideBomb)).toThrow('A part of the file is too large');
+
+    const pptxNotesBomb = buildZip([
+      { name: 'ppt/presentation.xml', data: validPresXml },
+      { name: 'ppt/notesSlides/notesSlide1.xml', data: bombDeflated, compression: 8, declaredOriginalSize: 16 },
+    ]);
+    expect(() => readPptx(pptxNotesBomb)).toThrow('A part of the file is too large');
   });
 
-  it('blocks multi-part DEFLATE bombs with spoofed originalSize exceeding MAX_TOTAL', () => {
-    const partDeflated = deflateSync(new Uint8Array(16 * 1024 * 1024));
-    const zip = buildZip([
-      { name: 'xl/workbook.xml', data: strToU8('<workbook/>') },
+  it('blocks multi-part spoofed DEFLATE bombs exceeding MAX_TOTAL across multi-part readers', () => {
+    const partDeflated = partDeflated16MiB;
+
+    const xlsxZip = buildZip([
+      { name: 'xl/workbook.xml', data: validWbXml },
       { name: 'xl/worksheets/sheet1.xml', data: partDeflated, compression: 8, declaredOriginalSize: 16 },
       { name: 'xl/worksheets/sheet2.xml', data: partDeflated, compression: 8, declaredOriginalSize: 16 },
       { name: 'xl/worksheets/sheet3.xml', data: partDeflated, compression: 8, declaredOriginalSize: 16 },
       { name: 'xl/worksheets/sheet4.xml', data: partDeflated, compression: 8, declaredOriginalSize: 16 },
     ]);
-    expect(() => readXlsx(zip)).toThrow('The file expands too far');
+    expect(() => readXlsx(xlsxZip)).toThrow(OfficeError);
+    expect(() => readXlsx(xlsxZip)).toThrow('The file expands too far');
+
+    const pptxZip = buildZip([
+      { name: 'ppt/presentation.xml', data: validPresXml },
+      { name: 'ppt/slides/slide1.xml', data: partDeflated, compression: 8, declaredOriginalSize: 16 },
+      { name: 'ppt/slides/slide2.xml', data: partDeflated, compression: 8, declaredOriginalSize: 16 },
+      { name: 'ppt/slides/slide3.xml', data: partDeflated, compression: 8, declaredOriginalSize: 16 },
+      { name: 'ppt/slides/slide4.xml', data: partDeflated, compression: 8, declaredOriginalSize: 16 },
+    ]);
+    expect(() => readPptx(pptxZip)).toThrow(OfficeError);
+    expect(() => readPptx(pptxZip)).toThrow('The file expands too far');
   });
 
-  it('handles data-descriptor entries (bit 3) validly and still enforces actual byte limits', () => {
-    const docData = deflateSync(strToU8('<w:document><w:body><w:p><w:r><w:t>streamed</w:t></w:r></w:p></w:body></w:document>'));
+  it('handles data-descriptor entries (bit 3) validly across all readers and blocks malicious ones exceeding MAX_PART and MAX_TOTAL', () => {
+    // Valid bit-3 archives
     const validStreamedDocx = buildZip([
-      { name: 'word/document.xml', data: docData, compression: 8, flags: 0x08, withDescriptor: true },
+      { name: 'word/document.xml', data: deflateSync(validDocXml), compression: 8, flags: 0x08, withDescriptor: true },
     ]);
     expect(txt((readDocx(validStreamedDocx).blocks[0] as any).runs)).toBe('streamed');
 
-    const bombDeflated = deflateSync(new Uint8Array(21 * 1024 * 1024));
-    const streamedBomb = buildZip([
-      { name: 'word/document.xml', data: bombDeflated, compression: 8, flags: 0x08, withDescriptor: true },
+    const validStreamedXlsx = buildZip([
+      { name: 'xl/workbook.xml', data: deflateSync(validWbXml), compression: 8, flags: 0x08, withDescriptor: true },
+      { name: 'xl/_rels/workbook.xml.rels', data: deflateSync(validWbRelsXml), compression: 8, flags: 0x08, withDescriptor: true },
+      { name: 'xl/worksheets/sheet1.xml', data: deflateSync(validSheetXml), compression: 8, flags: 0x08, withDescriptor: true },
     ]);
-    expect(() => readDocx(streamedBomb)).toThrow('A part of the file is too large');
+    expect(readXlsx(validStreamedXlsx).sheets[0].rows[0]).toEqual(['ok']);
+
+    const validStreamedPptx = buildZip([
+      { name: 'ppt/presentation.xml', data: deflateSync(validPresXml), compression: 8, flags: 0x08, withDescriptor: true },
+      { name: 'ppt/_rels/presentation.xml.rels', data: deflateSync(validPresRelsXml), compression: 8, flags: 0x08, withDescriptor: true },
+      { name: 'ppt/slides/slide1.xml', data: deflateSync(validSlideXml), compression: 8, flags: 0x08, withDescriptor: true },
+    ]);
+    expect(readPptx(validStreamedPptx).slides[0].title).toBe('Hello');
+
+    // Malicious bit-3 exceeding MAX_PART
+    const bombDeflated = bombDeflated21MiB;
+    expect(() => readDocx(buildZip([
+      { name: 'word/document.xml', data: bombDeflated, compression: 8, flags: 0x08, withDescriptor: true },
+    ]))).toThrow('A part of the file is too large');
+
+    expect(() => readXlsx(buildZip([
+      { name: 'xl/workbook.xml', data: deflateSync(validWbXml), compression: 8, flags: 0x08, withDescriptor: true },
+      { name: 'xl/worksheets/sheet1.xml', data: bombDeflated, compression: 8, flags: 0x08, withDescriptor: true },
+    ]))).toThrow('A part of the file is too large');
+
+    expect(() => readPptx(buildZip([
+      { name: 'ppt/presentation.xml', data: deflateSync(validPresXml), compression: 8, flags: 0x08, withDescriptor: true },
+      { name: 'ppt/slides/slide1.xml', data: bombDeflated, compression: 8, flags: 0x08, withDescriptor: true },
+    ]))).toThrow('A part of the file is too large');
+
+    // Malicious bit-3 exceeding MAX_TOTAL
+    const partDeflated = partDeflated16MiB;
+    expect(() => readXlsx(buildZip([
+      { name: 'xl/workbook.xml', data: deflateSync(validWbXml), compression: 8, flags: 0x08, withDescriptor: true },
+      { name: 'xl/worksheets/sheet1.xml', data: partDeflated, compression: 8, flags: 0x08, withDescriptor: true },
+      { name: 'xl/worksheets/sheet2.xml', data: partDeflated, compression: 8, flags: 0x08, withDescriptor: true },
+      { name: 'xl/worksheets/sheet3.xml', data: partDeflated, compression: 8, flags: 0x08, withDescriptor: true },
+      { name: 'xl/worksheets/sheet4.xml', data: partDeflated, compression: 8, flags: 0x08, withDescriptor: true },
+    ]))).toThrow('The file expands too far');
+
+    expect(() => readPptx(buildZip([
+      { name: 'ppt/presentation.xml', data: deflateSync(validPresXml), compression: 8, flags: 0x08, withDescriptor: true },
+      { name: 'ppt/slides/slide1.xml', data: partDeflated, compression: 8, flags: 0x08, withDescriptor: true },
+      { name: 'ppt/slides/slide2.xml', data: partDeflated, compression: 8, flags: 0x08, withDescriptor: true },
+      { name: 'ppt/slides/slide3.xml', data: partDeflated, compression: 8, flags: 0x08, withDescriptor: true },
+      { name: 'ppt/slides/slide4.xml', data: partDeflated, compression: 8, flags: 0x08, withDescriptor: true },
+    ]))).toThrow('The file expands too far');
   });
 
-  it('rejects duplicate matched entry filenames and excessive entry counts', () => {
-    const doc = strToU8('<w:document><w:body><w:p><w:r><w:t>ok</w:t></w:r></w:p></w:body></w:document>');
-    const dupZip = buildZip([
-      { name: 'word/document.xml', data: doc },
-      { name: 'word/document.xml', data: doc },
-    ]);
-    expect(() => readDocx(dupZip)).toThrow(OfficeError);
+  it('rejects duplicate filenames in sequential local headers attempting to overwrite keys across all readers', () => {
+    const bigPart = partDeflated16MiB;
 
-    const manyEntries = Array.from({ length: 5001 }, (_, i) => ({ name: `unused/${i}.txt`, data: new Uint8Array(0) }));
-    expect(() => readDocx(buildZip(manyEntries))).toThrow('Too many entries in this file');
+    expect(() => readDocx(buildZip([
+      { name: 'word/document.xml', data: bigPart, compression: 8, declaredOriginalSize: 16 * 1024 * 1024 },
+      { name: 'word/document.xml', data: validDocXml },
+    ]))).toThrow(OfficeError);
+
+    expect(() => readXlsx(buildZip([
+      { name: 'xl/workbook.xml', data: validWbXml },
+      { name: 'xl/_rels/workbook.xml.rels', data: validWbRelsXml },
+      { name: 'xl/worksheets/sheet1.xml', data: bigPart, compression: 8, declaredOriginalSize: 16 * 1024 * 1024 },
+      { name: 'xl/worksheets/sheet1.xml', data: validSheetXml },
+    ]))).toThrow(OfficeError);
+
+    expect(() => readPptx(buildZip([
+      { name: 'ppt/presentation.xml', data: validPresXml },
+      { name: 'ppt/_rels/presentation.xml.rels', data: validPresRelsXml },
+      { name: 'ppt/slides/slide1.xml', data: bigPart, compression: 8, declaredOriginalSize: 16 * 1024 * 1024 },
+      { name: 'ppt/slides/slide1.xml', data: validSlideXml },
+    ]))).toThrow(OfficeError);
+  });
+
+  it('rejects entry-count bombs exceeding MAX_PARTS and MAX_ENTRIES with 0-byte and 1-byte entries', () => {
+    // Exceeding MAX_PARTS (1000) with 0-byte and 1-byte matched entries
+    const xlsxPartsZero = buildZip(
+      Array.from({ length: 1001 }, (_, i) => ({ name: `xl/worksheets/sheet${i}.xml`, data: new Uint8Array(0) })),
+    );
+    expect(() => readXlsx(xlsxPartsZero)).toThrow(OfficeError);
+    expect(() => readXlsx(xlsxPartsZero)).toThrow('Too many parts in this file');
+
+    const xlsxPartsOne = buildZip(
+      Array.from({ length: 1001 }, (_, i) => ({ name: `xl/worksheets/sheet${i}.xml`, data: new Uint8Array([0x20]) })),
+    );
+    expect(() => readXlsx(xlsxPartsOne)).toThrow('Too many parts in this file');
+
+    const pptxPartsZero = buildZip(
+      Array.from({ length: 1001 }, (_, i) => ({ name: `ppt/slides/slide${i}.xml`, data: new Uint8Array(0) })),
+    );
+    expect(() => readPptx(pptxPartsZero)).toThrow(OfficeError);
+    expect(() => readPptx(pptxPartsZero)).toThrow('Too many parts in this file');
+
+    const pptxPartsOne = buildZip(
+      Array.from({ length: 1001 }, (_, i) => ({ name: `ppt/slides/slide${i}.xml`, data: new Uint8Array([0x20]) })),
+    );
+    expect(() => readPptx(pptxPartsOne)).toThrow('Too many parts in this file');
+
+    // Exceeding MAX_ENTRIES (5000) with tiny entries across all three readers
+    const manyEntries = buildZip(
+      Array.from({ length: 5001 }, (_, i) => ({ name: `unused/${i}.txt`, data: i % 2 === 0 ? new Uint8Array(0) : new Uint8Array([0x41]) })),
+    );
+    expect(() => readDocx(manyEntries)).toThrow('Too many entries in this file');
+    expect(() => readXlsx(manyEntries)).toThrow('Too many entries in this file');
+    expect(() => readPptx(manyEntries)).toThrow('Too many entries in this file');
+  });
+
+  it('rejects empty buffers, non-ZIP payloads, and truncated or corrupted ZIP bytes across all readers', () => {
+    const readers = [readDocx, readXlsx, readPptx];
+    const invalidInputs: Uint8Array[] = [
+      new Uint8Array(0),
+      strToU8('not a zip file at all'),
+      strToU8('%PDF-1.7\n1 0 obj\n<<>>\nendobj\n'),
+      new Uint8Array([0x50, 0x4b, 0x03, 0x04, 0x14, 0x00]), // truncated local header
+    ];
+    for (const reader of readers) {
+      for (const payload of invalidInputs) {
+        expect(() => reader(payload)).toThrow(OfficeError);
+      }
+    }
+
+    // Truncated mid-DEFLATE stream, corrupted DEFLATE bitstream, and truncated STORE payload per reader
+    const cases: Array<{ reader: (b: Uint8Array) => unknown; name: string; xml: Uint8Array }> = [
+      { reader: readDocx, name: 'word/document.xml', xml: validDocXml },
+      { reader: readXlsx, name: 'xl/workbook.xml', xml: validWbXml },
+      { reader: readPptx, name: 'ppt/presentation.xml', xml: validPresXml },
+    ];
+    for (const { reader, name, xml } of cases) {
+      const deflated = deflateSync(strToU8(`${' '.repeat(8192)}${new TextDecoder().decode(xml)}`));
+      const fullDeflateZip = buildZip([{ name, data: deflated, compression: 8, declaredOriginalSize: 8192 + xml.length }]);
+      const truncatedDeflate = fullDeflateZip.subarray(0, 30 + name.length + Math.floor(deflated.length / 2));
+      expect(() => reader(truncatedDeflate)).toThrow(OfficeError);
+
+      const corruptedDeflated = new Uint8Array(deflated);
+      for (let i = 0; i < Math.min(16, corruptedDeflated.length); i++) corruptedDeflated[i] ^= 0xff;
+      const corruptedDeflateZip = buildZip([{ name, data: corruptedDeflated, compression: 8, declaredOriginalSize: 8192 + xml.length }]);
+      expect(() => reader(corruptedDeflateZip)).toThrow(OfficeError);
+
+      const storeLh = makeLocalHeader(strToU8(name), 4096, 4096, 0);
+      const truncatedStore = concat([storeLh, xml.subarray(0, 10)]);
+      expect(() => reader(truncatedStore)).toThrow(OfficeError);
+    }
+  });
+
+  it('parses valid boundary archives right at/under MAX_PART and MAX_TOTAL without false positives', () => {
+    // 1. readDocx right at MAX_PART (exact 20 MiB)
+    const maxDocXml = padXmlToSize('<w:document><w:body><w:p><w:r><w:t>boundary-doc</w:t></w:r></w:p></w:body></w:document>', MAX_PART);
+    const maxDocZip = zipSync({ 'word/document.xml': maxDocXml }, { level: 1 });
+    expect(txt((readDocx(maxDocZip).blocks[0] as any).runs)).toBe('boundary-doc');
+
+    // 2. readXlsx right at MAX_PART (single sheet = 20 MiB) and right under MAX_TOTAL (3 sheets totaling ~59.99 MiB)
+    const maxSheetXml = padXmlToSize('<worksheet><sheetData><row r="1"><c r="A1" t="inlineStr"><is><t>max-sheet</t></is></c></row></sheetData></worksheet>', MAX_PART);
+    const maxPartXlsx = zipSync({
+      'xl/workbook.xml': validWbXml,
+      'xl/_rels/workbook.xml.rels': validWbRelsXml,
+      'xl/worksheets/sheet1.xml': maxSheetXml,
+    }, { level: 1 });
+    expect(readXlsx(maxPartXlsx).sheets[0].rows[0]).toEqual(['max-sheet']);
+
+    const threeSheetWb = strToU8('<workbook xmlns:r="x"><sheets><sheet name="S1" sheetId="1" r:id="rId1"/><sheet name="S2" sheetId="2" r:id="rId2"/><sheet name="S3" sheetId="3" r:id="rId3"/></sheets></workbook>');
+    const threeSheetRels = strToU8('<Relationships><Relationship Id="rId1" Type="http://x/worksheet" Target="worksheets/sheet1.xml"/><Relationship Id="rId2" Type="http://x/worksheet" Target="worksheets/sheet2.xml"/><Relationship Id="rId3" Type="http://x/worksheet" Target="worksheets/sheet3.xml"/></Relationships>');
+    const nearTotalSheetSize = Math.floor((MAX_TOTAL - threeSheetWb.length - threeSheetRels.length - 1024) / 3);
+    const nearTotalSheet = padXmlToSize('<worksheet><sheetData><row r="1"><c r="A1" t="inlineStr"><is><t>near-total</t></is></c></row></sheetData></worksheet>', nearTotalSheetSize);
+    const nearTotalSheetDeflated = deflateSync(nearTotalSheet, { level: 1 });
+    const nearTotalXlsx = buildZip([
+      { name: 'xl/workbook.xml', data: threeSheetWb },
+      { name: 'xl/_rels/workbook.xml.rels', data: threeSheetRels },
+      { name: 'xl/worksheets/sheet1.xml', data: nearTotalSheetDeflated, compression: 8, declaredOriginalSize: nearTotalSheet.length },
+      { name: 'xl/worksheets/sheet2.xml', data: nearTotalSheetDeflated, compression: 8, declaredOriginalSize: nearTotalSheet.length },
+      { name: 'xl/worksheets/sheet3.xml', data: nearTotalSheetDeflated, compression: 8, declaredOriginalSize: nearTotalSheet.length },
+    ]);
+    const wbRes = readXlsx(nearTotalXlsx);
+    expect(wbRes.sheets).toHaveLength(3);
+    expect(wbRes.sheets.map((s) => s.rows[0][0])).toEqual(['near-total', 'near-total', 'near-total']);
+
+    // 3. readPptx right at MAX_PART (single slide = 20 MiB) and right under MAX_TOTAL (3 slides totaling ~59.99 MiB)
+    const maxSlideXml = padXmlToSize('<sld><cSld><spTree><sp><nvSpPr><nvPr><ph type="title"/></nvPr></nvSpPr><txBody><p><r><t>max-slide</t></r></p></txBody></sp></spTree></cSld></sld>', MAX_PART);
+    const maxPartPptx = zipSync({
+      'ppt/presentation.xml': validPresXml,
+      'ppt/_rels/presentation.xml.rels': validPresRelsXml,
+      'ppt/slides/slide1.xml': maxSlideXml,
+    }, { level: 1 });
+    expect(readPptx(maxPartPptx).slides[0].title).toBe('max-slide');
+
+    const threeSlidePres = strToU8('<presentation xmlns:r="x"><sldIdLst><sldId id="256" r:id="rId1"/><sldId id="257" r:id="rId2"/><sldId id="258" r:id="rId3"/></sldIdLst></presentation>');
+    const threeSlideRels = strToU8('<Relationships><Relationship Id="rId1" Type="http://x/slide" Target="slides/slide1.xml"/><Relationship Id="rId2" Type="http://x/slide" Target="slides/slide2.xml"/><Relationship Id="rId3" Type="http://x/slide" Target="slides/slide3.xml"/></Relationships>');
+    const nearTotalSlideSize = Math.floor((MAX_TOTAL - threeSlidePres.length - threeSlideRels.length - 1024) / 3);
+    const nearTotalSlide = padXmlToSize('<sld><cSld><spTree><sp><nvSpPr><nvPr><ph type="title"/></nvPr></nvSpPr><txBody><p><r><t>near-total-slide</t></r></p></txBody></sp></spTree></cSld></sld>', nearTotalSlideSize);
+    const nearTotalSlideDeflated = deflateSync(nearTotalSlide, { level: 1 });
+    const nearTotalPptx = buildZip([
+      { name: 'ppt/presentation.xml', data: threeSlidePres },
+      { name: 'ppt/_rels/presentation.xml.rels', data: threeSlideRels },
+      { name: 'ppt/slides/slide1.xml', data: nearTotalSlideDeflated, compression: 8, declaredOriginalSize: nearTotalSlide.length },
+      { name: 'ppt/slides/slide2.xml', data: nearTotalSlideDeflated, compression: 8, declaredOriginalSize: nearTotalSlide.length },
+      { name: 'ppt/slides/slide3.xml', data: nearTotalSlideDeflated, compression: 8, declaredOriginalSize: nearTotalSlide.length },
+    ]);
+    const deckRes = readPptx(nearTotalPptx);
+    expect(deckRes.slides).toHaveLength(3);
+    expect(deckRes.slides.map((s) => s.title)).toEqual(['near-total-slide', 'near-total-slide', 'near-total-slide']);
   });
 });
