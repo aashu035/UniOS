@@ -26,10 +26,18 @@ export default function Today() {
   const { data, refresh, refreshing, reload } = useAcademic();
   const nowMin = useNowMinutes();
   const [day, setDay] = useState<number | null>(null);
+  const [unreadOverride, setUnreadOverride] = useState<number | null>(null);
+
+  useEffect(() => { setUnreadOverride(null); }, [data]);
 
   // Same launch work the previous Home did: raise overdue-task notifications, prune old ones.
+  // Only refresh the unread count if rows were actually created or pruned.
   useEffect(() => {
-    Promise.allSettled([NotificationService.onLaunchScan(), NotificationService.cleanup(30)]).then(() => reload());
+    let active = true;
+    NotificationService.syncOnLaunch(30).then(({ unread }) => {
+      if (active && unread !== null) setUnreadOverride(unread);
+    });
+    return () => { active = false; };
   }, []);
 
   if (!data) return <Screen><View /></Screen>;
@@ -62,7 +70,7 @@ export default function Today() {
         title="Today"
         right={<>
           <RoundButton icon="search" label="Search" onPress={() => router.push('/search')} />
-          <RoundButton icon="bell" label="Alerts" badge={s.unread} onPress={() => router.push('/alerts')} />
+          <RoundButton icon="bell" label="Alerts" badge={unreadOverride ?? s.unread} onPress={() => router.push('/alerts')} />
         </>}
       />
 

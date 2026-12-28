@@ -10,7 +10,7 @@ import { db } from '../../core/db/client';
 import { tasks } from '../../domains/task/model';
 import { getLocalDateString } from '../../core/utils/date';
 import { addDays } from '../../domains/academic/logic';
-import { loadSnapshot } from '../../domains/academic/snapshot';
+import { loadTodaySuggestion } from '../../domains/academic/snapshot';
 import { suggestion } from '../../domains/academic/derive';
 import { Icon, type IconName } from './Icon';
 import { T, Tap } from './primitives';
@@ -61,7 +61,7 @@ export function UniTabBar({ state, navigation }: BottomTabBarProps) {
     setOpen((o) => {
       if (!o) {
         const d = new Date();
-        loadSnapshot().then((s) => setHint(suggestion(s, d.getHours() * 60 + d.getMinutes()))).catch(() => setHint(null));
+        loadTodaySuggestion(getLocalDateString(d)).then((s) => setHint(suggestion(s, d.getHours() * 60 + d.getMinutes()))).catch(() => setHint(null));
       }
       return !o;
     });
