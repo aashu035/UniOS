@@ -74,7 +74,7 @@ const reloadApp = () => {
 
 
 // ─── Top-Level Error Boundary (Runtime Rendering Crashes) ─────────────────────
-class AppErrorBoundary extends React.Component<
+export class AppErrorBoundary extends React.Component<
   { children: React.ReactNode },
   { hasError: boolean; error: Error | null }
 > {
