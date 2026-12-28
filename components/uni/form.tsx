@@ -147,7 +147,7 @@ export function PrimaryButton({ label, onPress, disabled, busy, tone = 'primary'
 }) {
   const p = useUni();
   const bg = tone === 'danger' ? p.danger : tone === 'plain' ? p.surface : p.primary;
-  const fg = tone === 'plain' ? p.text : '#fff';
+  const fg = tone === 'danger' ? p.onDanger : tone === 'plain' ? p.text : p.onPrimary;
   return (
     <Tap onPress={disabled || busy ? undefined : onPress} disabled={disabled || busy} accessibilityRole="button" accessibilityState={{ disabled: !!disabled, busy: !!busy }}
       style={[styles.primary, { backgroundColor: bg, opacity: disabled ? 0.45 : 1 }]}>
@@ -177,9 +177,9 @@ export function TwoTapDelete({ label, armedLabel, onConfirm, icon = 'trash-2' }:
   };
   return (
     <Tap onPress={press} accessibilityRole="button" accessibilityLabel={armed ? armedLabel : label}
-      style={[styles.danger, { backgroundColor: armed ? p.danger : 'transparent', borderColor: p.dark ? 'rgba(239,68,68,0.3)' : 'rgba(220,38,38,0.3)' }]}>
-      <Icon name={icon} size={18} color={armed ? '#fff' : p.danger} />
-      <T w={800} c={armed ? '#fff' : p.danger} size={14.5}>{armed ? armedLabel : label}</T>
+      style={[styles.danger, { backgroundColor: armed ? p.danger : 'transparent', borderColor: p.dark ? 'rgba(248,113,113,0.3)' : 'rgba(220,38,38,0.3)' }]}>
+      <Icon name={icon} size={18} color={armed ? p.onDanger : p.danger} />
+      <T w={800} c={armed ? p.onDanger : p.danger} size={14.5}>{armed ? armedLabel : label}</T>
     </Tap>
   );
 }

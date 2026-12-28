@@ -129,7 +129,7 @@ export function UniTabBar({ state, navigation }: BottomTabBarProps) {
                 </View>
                 <T w={600} c={c} size={11}>{TABS[name].label}</T>
                 {name === 'work' && badge > 0 ? (
-                  <View style={[styles.badge, { backgroundColor: p.danger, borderColor: p.bg }]}><T w={700} c="#fff" size={10}>{badge > 9 ? '9+' : badge}</T></View>
+                  <View style={[styles.badge, { backgroundColor: p.danger, borderColor: p.bg }]}><T w={700} c={p.onDanger} size={10}>{badge > 9 ? '9+' : badge}</T></View>
                 ) : null}
               </Pressable>
             );
@@ -137,7 +137,7 @@ export function UniTabBar({ state, navigation }: BottomTabBarProps) {
         </View>
         <Pressable onPress={toggle} accessibilityRole="button" accessibilityLabel={open ? 'Close create menu' : 'Create'}
           style={[styles.fab, { backgroundColor: p.primary, borderColor: p.bg, shadowColor: p.primary }]}>
-          <Animated.View style={fab}><Icon name="plus" size={26} color="#fff" width={2.4} /></Animated.View>
+          <Animated.View style={fab}><Icon name="plus" size={26} color={p.onPrimary} width={2.4} /></Animated.View>
         </Pressable>
       </View>
     </View>
