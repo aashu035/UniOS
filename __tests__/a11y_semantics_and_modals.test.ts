@@ -33,28 +33,34 @@ function depsChanged(prev?: readonly any[], next?: readonly any[]) {
   return prev.some((v, i) => !Object.is(v, next[i]));
 }
 
-function mountComponent<P>(Component: (props: P) => any, initialProps: P) {
+function mountComponent<P>(Component: (props: P) => any, initialProps: NoInfer<P>) {
   const hookState = resetHookState();
   let props = initialProps;
   let tree: any = null;
 
+  let stateDirty = false;
   const stateSpy = jest.spyOn(React, 'useState').mockImplementation((init?: any) => {
+    const target = currentHooks ?? hookState;
     const idx = slotIndex++;
-    if (!(idx in hookState.slots)) {
-      hookState.slots[idx] = typeof init === 'function' ? init() : init;
+    if (!(idx in target.slots)) {
+      target.slots[idx] = typeof init === 'function' ? init() : init;
     }
     const setState = (val: any) => {
-      hookState.slots[idx] = typeof val === 'function' ? val(hookState.slots[idx]) : val;
+      const prev = target.slots[idx];
+      const next = typeof val === 'function' ? val(prev) : val;
+      target.slots[idx] = next;
+      if (target === hookState && !Object.is(prev, next)) stateDirty = true;
     };
-    return [hookState.slots[idx], setState] as any;
+    return [target.slots[idx], setState] as any;
   });
 
   const refSpy = jest.spyOn(React, 'useRef').mockImplementation((init?: any) => {
+    const target = currentHooks ?? hookState;
     const idx = slotIndex++;
-    if (!(idx in hookState.slots)) {
-      hookState.slots[idx] = { current: init };
+    if (!(idx in target.slots)) {
+      target.slots[idx] = { current: init };
     }
-    return hookState.slots[idx];
+    return target.slots[idx];
   });
 
   const cbSpy = jest.spyOn(React, 'useCallback').mockImplementation((fn: any) => fn);
@@ -62,6 +68,7 @@ function mountComponent<P>(Component: (props: P) => any, initialProps: P) {
 
   const pendingEffects: Array<{ idx: number; cb: () => void | (() => void); deps?: readonly any[] }> = [];
   const effectSpy = jest.spyOn(React, 'useEffect').mockImplementation((cb: any, deps?: readonly any[]) => {
+    if (currentHooks !== hookState) return;
     const idx = slotIndex++;
     const prev = hookState.effects[idx];
     if (!prev || depsChanged(prev.deps, deps)) {
@@ -106,11 +113,15 @@ function mountComponent<P>(Component: (props: P) => any, initialProps: P) {
 
   const render = (nextProps?: P) => {
     if (nextProps !== undefined) props = nextProps;
-    currentHooks = hookState;
-    slotIndex = 0;
-    const raw = Component(props);
-    tree = expand(raw);
-    runPendingEffects();
+    for (let pass = 0; pass < 5; pass++) {
+      stateDirty = false;
+      currentHooks = hookState;
+      slotIndex = 0;
+      const raw = Component(props);
+      tree = expand(raw);
+      runPendingEffects();
+      if (!stateDirty) break;
+    }
     return tree;
   };
 
@@ -144,14 +155,25 @@ function findAll(node: any, predicate: (el: any) => boolean, acc: any[] = []): a
   return acc;
 }
 
+function textOf(node: any): string {
+  if (node == null || typeof node === 'boolean') return '';
+  if (typeof node === 'string' || typeof node === 'number') return String(node);
+  if (Array.isArray(node)) return node.map(textOf).join('');
+  if (typeof node === 'object' && node.props?.children !== undefined) return textOf(node.props.children);
+  return '';
+}
+
 // --- Mocks for React Native and Expo dependencies ---
 const backListeners: Array<() => boolean> = [];
 const mockBackRemove = jest.fn();
 const mockSetAccessibilityFocus = jest.fn();
 const mockFindNodeHandle = jest.fn((_node?: any) => 4242);
 const mockPush = jest.fn();
+const mockBack = jest.fn();
 let mockDueRows: Array<{ id: number }> = [];
 let mockSuggestion: { text: string; route: string } | null = null;
+let mockSearchParams: Record<string, string | undefined> = {};
+let mockSemesters: Array<{ id: number; number: number; name?: string | null; type: 'odd' | 'even'; startDate?: string | null; endDate?: string | null; sgpa?: number | null; courseCount: number }> = [];
 
 jest.mock('react-native', () => {
   const host = (name: string) => name;
@@ -162,6 +184,8 @@ jest.mock('react-native', () => {
     Pressable: host('Pressable'),
     ScrollView: host('ScrollView'),
     Modal: host('Modal'),
+    ActivityIndicator: host('ActivityIndicator'),
+    KeyboardAvoidingView: host('KeyboardAvoidingView'),
     StyleSheet: {
       create: (s: any) => s,
       absoluteFill: { position: 'absolute', left: 0, right: 0, top: 0, bottom: 0 },
@@ -239,7 +263,25 @@ jest.mock('react-native-svg', () => ({
 }));
 
 jest.mock('expo-router', () => ({
-  useRouter: () => ({ push: mockPush, back: jest.fn() }),
+  useRouter: () => ({ push: mockPush, back: mockBack }),
+  useLocalSearchParams: () => mockSearchParams,
+}));
+
+jest.mock('@react-native-community/datetimepicker', () => ({
+  __esModule: true,
+  default: 'DateTimePicker',
+}));
+
+jest.mock('../components/uni/Toast', () => ({
+  useToast: () => ({ show: jest.fn() }),
+}));
+
+jest.mock('../domains/semester/repository', () => ({
+  SemesterRepository: {
+    listWithCourseCounts: jest.fn(() => Promise.resolve(mockSemesters)),
+    addSemester: jest.fn(() => Promise.resolve()),
+    updateSemester: jest.fn(() => Promise.resolve()),
+  },
 }));
 
 jest.mock('expo-haptics', () => ({
@@ -276,6 +318,7 @@ import { MarkSheet } from '../components/uni/MarkSheet';
 import { UniTabBar } from '../components/uni/TabBar';
 import { AlertDeck } from '../components/uni/AlertDeck';
 import { NoteInput } from '../components/schedule/parts';
+import SemesterForm from '../app/semester/add';
 
 beforeEach(() => {
   backListeners.length = 0;
@@ -283,47 +326,72 @@ beforeEach(() => {
   mockSetAccessibilityFocus.mockClear();
   mockFindNodeHandle.mockClear();
   mockPush.mockClear();
+  mockBack.mockClear();
   mockDueRows = [];
   mockSuggestion = null;
+  mockSearchParams = {};
+  mockSemesters = [];
 });
 
 describe('Shared UI primitives accessibility semantics', () => {
-  test('Tap defaults to accessibilityRole="button" when onPress is provided and preserves explicit overrides', () => {
-    const withPress = mountComponent(Tap, { onPress: () => {} });
-    expect(withPress.getTree().props.accessibilityRole).toBe('button');
-    withPress.unmount();
+  test('Tap handles onPress presence, explicit role overrides, and dynamic prop transitions', () => {
+    const onPress = jest.fn();
+    // Start without onPress: no forced button role
+    const tap = mountComponent(Tap, {});
+    expect(tap.getTree().props.accessibilityRole).toBeUndefined();
 
-    const withoutPress = mountComponent(Tap, {});
-    expect(withoutPress.getTree().props.accessibilityRole).toBeUndefined();
-    withoutPress.unmount();
+    // Transition to interactive with no explicit role: defaults to "button"
+    tap.rerender({ onPress });
+    expect(tap.getTree().props.accessibilityRole).toBe('button');
 
+    // Explicit role overrides must be preserved across transitions
     for (const role of ['checkbox', 'radio', 'tab', 'link'] as const) {
-      const custom = mountComponent(Tap, { onPress: () => {}, accessibilityRole: role });
-      expect(custom.getTree().props.accessibilityRole).toBe(role);
-      custom.unmount();
+      tap.rerender({ onPress, accessibilityRole: role });
+      expect(tap.getTree().props.accessibilityRole).toBe(role);
     }
+
+    // Explicit role preserved even if onPress is removed
+    tap.rerender({ accessibilityRole: 'link' });
+    expect(tap.getTree().props.accessibilityRole).toBe('link');
+
+    // Removing both explicit role and onPress returns to undefined (no forced button role)
+    tap.rerender({});
+    expect(tap.getTree().props.accessibilityRole).toBeUndefined();
+    tap.unmount();
   });
 
-  test('Tap merges disabled into accessibilityState while preserving caller fields', () => {
-    const disabledOnly = mountComponent(Tap, { onPress: () => {}, disabled: true });
-    expect(disabledOnly.getTree().props.accessibilityState).toEqual({ disabled: true });
-    disabledOnly.unmount();
+  test('Tap merges disabled with/without caller accessibilityState and toggles disabled back to false', () => {
+    const onPress = jest.fn();
+    // disabled={true} without caller accessibilityState
+    const tap = mountComponent(Tap, { onPress, disabled: true });
+    expect(tap.getTree().props.accessibilityRole).toBe('button');
+    expect(tap.getTree().props.accessibilityState).toEqual({ disabled: true });
 
-    const merged = mountComponent(Tap, {
-      onPress: () => {},
-      disabled: true,
-      accessibilityState: { selected: true },
-    });
-    expect(merged.getTree().props.accessibilityState).toEqual({ selected: true, disabled: true });
-    merged.unmount();
+    // Toggle disabled back to false without caller accessibilityState
+    tap.rerender({ onPress, disabled: false });
+    expect(tap.getTree().props.accessibilityState).toEqual({ disabled: false });
 
-    const enabledWithSelected = mountComponent(Tap, {
-      onPress: () => {},
-      disabled: false,
-      accessibilityState: { selected: true },
-    });
-    expect(enabledWithSelected.getTree().props.accessibilityState).toEqual({ selected: true, disabled: false });
-    enabledWithSelected.unmount();
+    // disabled={true} + caller-supplied accessibilityState={{ selected: true }} preserves both
+    tap.rerender({ onPress, disabled: true, accessibilityState: { selected: true } });
+    expect(tap.getTree().props.accessibilityState).toEqual({ selected: true, disabled: true });
+
+    // Toggle disabled back to false while keeping selected: true
+    tap.rerender({ onPress, disabled: false, accessibilityState: { selected: true } });
+    expect(tap.getTree().props.accessibilityState).toEqual({ selected: true, disabled: false });
+
+    // Press-in / press-out interaction preserves accessibility semantics
+    tap.getTree().props.onPressIn({});
+    tap.rerender({ onPress, disabled: false, accessibilityState: { selected: true } });
+    expect(tap.getTree().props.accessibilityRole).toBe('button');
+    expect(tap.getTree().props.accessibilityState).toEqual({ selected: true, disabled: false });
+    tap.getTree().props.onPressOut({});
+    tap.rerender({ onPress, disabled: false, accessibilityState: { selected: true } });
+    expect(tap.getTree().props.accessibilityState).toEqual({ selected: true, disabled: false });
+
+    // Clearing disabled (undefined) leaves caller accessibilityState intact without forcing disabled
+    tap.rerender({ onPress, accessibilityState: { selected: true } });
+    expect(tap.getTree().props.accessibilityState).toEqual({ selected: true });
+    tap.unmount();
   });
 
   test('Card and SectionTitle forward accessibility props and expose button role when interactive', () => {
@@ -387,36 +455,101 @@ describe('Shared UI primitives accessibility semantics', () => {
     seg.unmount();
   });
 
-  test('RoundButton includes badge count in accessibilityLabel and hides decorative badge view', () => {
-    const withBadge = mountComponent(RoundButton, { icon: 'bell', label: 'Alerts', badge: 3, onPress: () => {} });
-    expect(withBadge.getTree().props.accessibilityRole).toBe('button');
-    expect(withBadge.getTree().props.accessibilityLabel).toBe('Alerts, 3');
-    const hiddenViews = findAll(
-      withBadge.getTree(),
-      (n) => n.type === 'View' && n.props?.accessibilityElementsHidden === true && n.props?.importantForAccessibility === 'no-hide-descendants',
-    );
-    expect(hiddenViews).toHaveLength(1);
-    withBadge.unmount();
+  test('RoundButton handles undefined, 0, 1, and 99 badge states and hides decorative badge from AT', () => {
+    const btn = mountComponent(RoundButton, { icon: 'bell', label: 'Alerts', onPress: () => {} });
+    expect(btn.getTree().props.accessibilityRole).toBe('button');
+    expect(btn.getTree().props.accessibilityLabel).toBe('Alerts');
+    expect(findAll(btn.getTree(), (n) => n.type === 'View' && n.props?.accessibilityElementsHidden === true)).toHaveLength(0);
 
-    const noBadge = mountComponent(RoundButton, { icon: 'bell', label: 'Alerts', badge: 0, onPress: () => {} });
-    expect(noBadge.getTree().props.accessibilityLabel).toBe('Alerts');
-    noBadge.unmount();
+    // badge={0}: no badge rendered, label unchanged
+    btn.rerender({ icon: 'bell', label: 'Alerts', badge: 0, onPress: () => {} });
+    expect(btn.getTree().props.accessibilityLabel).toBe('Alerts');
+    expect(findAll(btn.getTree(), (n) => n.type === 'View' && n.props?.accessibilityElementsHidden === true)).toHaveLength(0);
+
+    // badge={1}: label announces count, visual badge hidden from AT and displays "1"
+    btn.rerender({ icon: 'bell', label: 'Alerts', badge: 1, onPress: () => {} });
+    expect(btn.getTree().props.accessibilityLabel).toBe('Alerts, 1');
+    const badge1 = findAll(
+      btn.getTree(),
+      (n) => n.type === 'View' && n.props?.accessible === false && n.props?.accessibilityElementsHidden === true && n.props?.importantForAccessibility === 'no-hide-descendants',
+    );
+    expect(badge1).toHaveLength(1);
+    expect(textOf(badge1[0])).toBe('1');
+
+    // badge={99}: label announces exact count 99 while visual badge caps at "9+"
+    btn.rerender({ icon: 'bell', label: 'Alerts', badge: 99, onPress: () => {} });
+    expect(btn.getTree().props.accessibilityLabel).toBe('Alerts, 99');
+    const badge99 = findAll(
+      btn.getTree(),
+      (n) => n.type === 'View' && n.props?.accessible === false && n.props?.accessibilityElementsHidden === true && n.props?.importantForAccessibility === 'no-hide-descendants',
+    );
+    expect(badge99).toHaveLength(1);
+    expect(textOf(badge99[0])).toBe('9+');
+
+    // Transition back to badge={0} clears badge
+    btn.rerender({ icon: 'bell', label: 'Alerts', badge: 0, onPress: () => {} });
+    expect(btn.getTree().props.accessibilityLabel).toBe('Alerts');
+    expect(findAll(btn.getTree(), (n) => n.type === 'View' && n.props?.accessibilityElementsHidden === true)).toHaveLength(0);
+    btn.unmount();
   });
 
-  test('NoteInput defaults accessibilityLabel to placeholder and supports explicit override', () => {
-    const fallback = mountComponent(NoteInput, { value: '', onChange: () => {}, placeholder: 'Room' });
-    expect(fallback.getTree().type).toBe('TextInput');
-    expect(fallback.getTree().props.accessibilityLabel).toBe('Room');
-    fallback.unmount();
+  test('NoteInput transitions between fallback placeholder label and custom accessibilityLabel', () => {
+    const onChange = jest.fn();
+    const input = mountComponent(NoteInput, { value: '', onChange, placeholder: 'Room' });
+    expect(input.getTree().type).toBe('TextInput');
+    expect(input.getTree().props.accessibilityLabel).toBe('Room');
 
-    const explicit = mountComponent(NoteInput, {
-      value: '',
-      onChange: () => {},
-      placeholder: 'e.g. JCB-213',
-      accessibilityLabel: 'Room number',
-    });
-    expect(explicit.getTree().props.accessibilityLabel).toBe('Room number');
-    explicit.unmount();
+    // Custom accessibilityLabel overrides placeholder
+    input.rerender({ value: 'JCB', onChange, placeholder: 'e.g. JCB-213', accessibilityLabel: 'Room number' });
+    expect(input.getTree().props.accessibilityLabel).toBe('Room number');
+    input.getTree().props.onChangeText('JCB-213');
+    expect(onChange).toHaveBeenCalledWith('JCB-213');
+
+    // Removing custom accessibilityLabel falls back to placeholder again
+    input.rerender({ value: 'JCB-213', onChange, placeholder: 'Room or note' });
+    expect(input.getTree().props.accessibilityLabel).toBe('Room or note');
+    input.unmount();
+  });
+
+  test('SemesterForm (app/semester/add.tsx) labels every TextInput in Add and Edit modes', async () => {
+    // Add mode
+    mockSearchParams = {};
+    mockSemesters = [{ id: 1, number: 5, name: 'Fall', type: 'odd', startDate: '2026-08-01', endDate: '2026-12-01', sgpa: null, courseCount: 4 }];
+    const addForm = mountComponent(SemesterForm, {});
+    await new Promise((r) => setImmediate(r));
+    addForm.rerender({});
+
+    const addInputs = findAll(addForm.getTree(), (n) => n.type === 'TextInput');
+    expect(addInputs).toHaveLength(3);
+    const addLabels = addInputs.map((i) => i.props.accessibilityLabel);
+    expect(addLabels).toEqual(['Semester number', 'Semester name (optional)', 'SGPA']);
+    for (const label of addLabels) {
+      expect(typeof label).toBe('string');
+      expect(label.trim().length).toBeGreaterThan(0);
+    }
+
+    // Typing into the optional semester name input updates value while preserving accessibilityLabel
+    addInputs[1].props.onChangeText('Summer term');
+    addForm.rerender({});
+    const updatedNameInput = findAll(addForm.getTree(), (n) => n.type === 'TextInput')[1];
+    expect(updatedNameInput.props.value).toBe('Summer term');
+    expect(updatedNameInput.props.accessibilityLabel).toBe('Semester name (optional)');
+    addForm.unmount();
+
+    // Edit mode
+    mockSearchParams = { id: '1' };
+    const editForm = mountComponent(SemesterForm, {});
+    await new Promise((r) => setImmediate(r));
+    editForm.rerender({});
+    const editInputs = findAll(editForm.getTree(), (n) => n.type === 'TextInput');
+    expect(editInputs).toHaveLength(3);
+    expect(editInputs.map((i) => i.props.accessibilityLabel)).toEqual([
+      'Semester number',
+      'Semester name (optional)',
+      'SGPA',
+    ]);
+    expect(editInputs[1].props.value).toBe('Fall');
+    editForm.unmount();
   });
 
   test('AlertDeck pagination dots expose button role and selected state', () => {
@@ -438,78 +571,248 @@ describe('Shared UI primitives accessibility semantics', () => {
 });
 
 describe('Overlay modal containment and accessibility semantics', () => {
-  test('Sheet sets accessibilityViewIsModal, scrim button role, and hides decorative grip', () => {
-    const sheet = mountComponent(Sheet, {
-      visible: true,
-      onClose: () => {},
-      title: 'Confirm',
-    });
-    const modal = findAll(sheet.getTree(), (n) => n.type === 'Modal')[0];
-    expect(modal.props.visible).toBe(true);
+  test('Sheet multi-step lifecycle: open -> modal/scrim checks -> dismiss via scrim -> reopen -> dismiss via onRequestClose -> rapid open/close/unmount', () => {
+    let visible = false;
+    const onClose = jest.fn(() => { visible = false; });
+
+    const sheet = mountComponent(Sheet, { visible, onClose, title: 'Confirm' });
+    expect(findAll(sheet.getTree(), (n) => n.type === 'Modal')[0].props.visible).toBe(false);
+
+    // Open
+    visible = true;
+    sheet.rerender({ visible, onClose, title: 'Confirm' });
+    const modalOpen = findAll(sheet.getTree(), (n) => n.type === 'Modal')[0];
+    expect(modalOpen.props.visible).toBe(true);
     const scrim = findAll(sheet.getTree(), (n) => n.type === 'Pressable' && n.props?.accessibilityLabel === 'Close')[0];
     expect(scrim.props.accessibilityRole).toBe('button');
+    expect(findAll(sheet.getTree(), (n) => n.type === 'View' && n.props?.accessibilityViewIsModal === true)).toHaveLength(1);
+    expect(
+      findAll(
+        sheet.getTree(),
+        (n) => n.type === 'View' && n.props?.accessibilityElementsHidden === true && n.props?.importantForAccessibility === 'no-hide-descendants',
+      ).length,
+    ).toBeGreaterThanOrEqual(1);
 
-    const modalViews = findAll(sheet.getTree(), (n) => n.type === 'View' && n.props?.accessibilityViewIsModal === true);
-    expect(modalViews).toHaveLength(1);
+    // Dismiss via scrim press
+    scrim.props.onPress();
+    expect(onClose).toHaveBeenCalledTimes(1);
+    sheet.rerender({ visible, onClose, title: 'Confirm' });
+    expect(findAll(sheet.getTree(), (n) => n.type === 'Modal')[0].props.visible).toBe(false);
 
-    const hiddenGrips = findAll(
-      sheet.getTree(),
-      (n) => n.type === 'View' && n.props?.accessibilityElementsHidden === true && n.props?.importantForAccessibility === 'no-hide-descendants',
-    );
-    expect(hiddenGrips.length).toBeGreaterThanOrEqual(1);
+    // Reopen -> dismiss via Android BackHandler / Modal onRequestClose
+    visible = true;
+    sheet.rerender({ visible, onClose, title: 'Confirm' });
+    expect(findAll(sheet.getTree(), (n) => n.type === 'Modal')[0].props.visible).toBe(true);
+    findAll(sheet.getTree(), (n) => n.type === 'Modal')[0].props.onRequestClose();
+    expect(onClose).toHaveBeenCalledTimes(2);
+    sheet.rerender({ visible, onClose, title: 'Confirm' });
+    expect(findAll(sheet.getTree(), (n) => n.type === 'Modal')[0].props.visible).toBe(false);
+
+    // Rapid open/close/open/unmount without leaking BackHandler listeners
+    for (let i = 0; i < 4; i++) {
+      sheet.rerender({ visible: true, onClose, title: 'Confirm' });
+      sheet.rerender({ visible: false, onClose, title: 'Confirm' });
+    }
+    sheet.rerender({ visible: true, onClose, title: 'Confirm' });
     sheet.unmount();
+    expect(backListeners).toHaveLength(0);
   });
 
-  test('MarkSheet sets accessibilityViewIsModal, scrim role, radiogroups, and disabled Save state', () => {
+  test('MarkSheet multi-step modal lifecycle: open -> scrim dismiss -> reopen -> onRequestClose -> rapid open/close/unmount', () => {
+    let visible = true;
+    const onClose = jest.fn(() => { visible = false; });
+    const onSave = jest.fn();
+
+    const mark = mountComponent(MarkSheet, {
+      visible,
+      title: 'Operating Systems',
+      current: null,
+      onSave,
+      onClose,
+    });
+
+    // Verify modal containment and scrim role while open
+    expect(findAll(mark.getTree(), (n) => n.type === 'Modal')[0].props.visible).toBe(true);
+    const scrim = findAll(mark.getTree(), (n) => n.type === 'Pressable' && n.props?.accessibilityLabel === 'Close')[0];
+    expect(scrim.props.accessibilityRole).toBe('button');
+    expect(findAll(mark.getTree(), (n) => n.type === 'View' && n.props?.accessibilityViewIsModal === true)).toHaveLength(1);
+
+    // Dismiss via scrim press
+    scrim.props.onPress();
+    expect(onClose).toHaveBeenCalledTimes(1);
+    mark.rerender({ visible, title: 'Operating Systems', current: null, onSave, onClose });
+    expect(findAll(mark.getTree(), (n) => n.type === 'Modal')[0].props.visible).toBe(false);
+
+    // Reopen -> dismiss via onRequestClose
+    visible = true;
+    mark.rerender({ visible, title: 'Operating Systems', current: null, onSave, onClose });
+    expect(findAll(mark.getTree(), (n) => n.type === 'Modal')[0].props.visible).toBe(true);
+    findAll(mark.getTree(), (n) => n.type === 'Modal')[0].props.onRequestClose();
+    expect(onClose).toHaveBeenCalledTimes(2);
+    mark.rerender({ visible, title: 'Operating Systems', current: null, onSave, onClose });
+    expect(findAll(mark.getTree(), (n) => n.type === 'Modal')[0].props.visible).toBe(false);
+
+    // Rapid open/close/unmount
+    for (let i = 0; i < 4; i++) {
+      mark.rerender({ visible: true, title: 'Operating Systems', current: null, onSave, onClose });
+      mark.rerender({ visible: false, title: 'Operating Systems', current: null, onSave, onClose });
+    }
+    mark.rerender({ visible: true, title: 'Operating Systems', current: null, onSave, onClose });
+    mark.unmount();
+    expect(backListeners).toHaveLength(0);
+  });
+
+  test('MarkSheet multi-branching transitions: initial disabled Save -> select status -> pick reason -> switch status -> clear -> reselect', () => {
+    const onSave = jest.fn();
+    const onClose = jest.fn();
+    const getStatusRadios = (tree: any) => {
+      const group = findAll(tree, (n) => n.type === 'View' && n.props?.accessibilityRole === 'radiogroup' && n.props?.accessibilityLabel === 'Attendance status')[0];
+      return findAll(group, (n) => n.type === 'Pressable' && n.props?.accessibilityRole === 'radio');
+    };
+    const getReasonGroup = (tree: any) =>
+      findAll(tree, (n) => n.type === 'View' && n.props?.accessibilityRole === 'radiogroup' && n.props?.accessibilityLabel === 'Reason')[0];
+    const getSaveButton = (tree: any) =>
+      findAll(tree, (n) => n.type === 'Pressable' && n.props?.accessibilityRole === 'button' && ['Pick an option', 'Save', 'Done'].includes(textOf(n)))[0];
+
     const mark = mountComponent(MarkSheet, {
       visible: true,
       title: 'Operating Systems',
       current: null,
-      onSave: () => {},
-      onClose: () => {},
+      onSave,
+      onClose,
     });
 
-    const scrim = findAll(mark.getTree(), (n) => n.type === 'Pressable' && n.props?.accessibilityLabel === 'Close')[0];
-    expect(scrim.props.accessibilityRole).toBe('button');
+    // 1. Initial state: Save disabled, 1 radiogroup, all 4 status radios unselected
+    const initialGroups = findAll(mark.getTree(), (n) => n.type === 'View' && n.props?.accessibilityRole === 'radiogroup');
+    expect(initialGroups).toHaveLength(1);
+    expect(initialGroups[0].props.accessibilityLabel).toBe('Attendance status');
+    expect(getStatusRadios(mark.getTree()).map((r) => r.props.accessibilityState)).toEqual([
+      { selected: false },
+      { selected: false },
+      { selected: false },
+      { selected: false },
+    ]);
+    const initialSave = getSaveButton(mark.getTree());
+    expect(initialSave.props.disabled).toBe(true);
+    expect(initialSave.props.accessibilityState).toEqual({ disabled: true });
+    expect(textOf(initialSave)).toBe('Pick an option');
+    // Pressing disabled Save handler does not invoke onSave
+    initialSave.props.onPress();
+    expect(onSave).not.toHaveBeenCalled();
 
-    const modalViews = findAll(mark.getTree(), (n) => n.type === 'View' && n.props?.accessibilityViewIsModal === true);
-    expect(modalViews).toHaveLength(1);
-
-    const groups = findAll(mark.getTree(), (n) => n.type === 'View' && n.props?.accessibilityRole === 'radiogroup');
-    expect(groups).toHaveLength(1);
-    expect(groups[0].props.accessibilityLabel).toBe('Attendance status');
-
-    const saveBtn = findAll(mark.getTree(), (n) => n.type === 'Pressable' && n.props?.disabled === true)[0];
-    expect(saveBtn.props.accessibilityRole).toBe('button');
-    expect(saveBtn.props.accessibilityState).toEqual({ disabled: true });
-
-    // Select "On leave" to reveal reason radiogroup and enable Save
-    const leaveRadio = findAll(
-      mark.getTree(),
-      (n) => n.type === 'Pressable' && n.props?.accessibilityRole === 'radio' && String(n.props?.accessibilityLabel).startsWith('On leave'),
-    )[0];
-    leaveRadio.props.onPress();
+    // 2. Select "On leave" -> reveals Reason radiogroup with Medical selected, enables Save
+    getStatusRadios(mark.getTree())[1].props.onPress();
     mark.rerender();
+    expect(getStatusRadios(mark.getTree()).map((r) => r.props.accessibilityState)).toEqual([
+      { selected: false },
+      { selected: true },
+      { selected: false },
+      { selected: false },
+    ]);
+    const leaveReasonGroup = getReasonGroup(mark.getTree());
+    expect(leaveReasonGroup).toBeDefined();
+    const leaveReasonRadios = findAll(leaveReasonGroup, (n) => n.type === 'Pressable' && n.props?.accessibilityRole === 'radio');
+    expect(leaveReasonRadios.map((r) => [textOf(r), r.props.accessibilityState])).toEqual([
+      ['Medical', { selected: true }],
+      ['Duty', { selected: false }],
+    ]);
+    expect(getSaveButton(mark.getTree()).props.disabled).toBe(false);
+    expect(getSaveButton(mark.getTree()).props.accessibilityState).toEqual({ disabled: false });
+    expect(textOf(getSaveButton(mark.getTree()))).toBe('Save');
 
-    const groupsAfter = findAll(mark.getTree(), (n) => n.type === 'View' && n.props?.accessibilityRole === 'radiogroup');
-    expect(groupsAfter).toHaveLength(2);
-    expect(groupsAfter[1].props.accessibilityLabel).toBe('Reason');
+    // 3. Pick reason chip "Duty" -> switches selected chip within Reason radiogroup
+    leaveReasonRadios[1].props.onPress();
+    mark.rerender();
+    const leaveReasonAfter = findAll(getReasonGroup(mark.getTree()), (n) => n.type === 'Pressable' && n.props?.accessibilityRole === 'radio');
+    expect(leaveReasonAfter.map((r) => [textOf(r), r.props.accessibilityState])).toEqual([
+      ['Medical', { selected: false }],
+      ['Duty', { selected: true }],
+    ]);
 
-    const enabledSave = findAll(
-      mark.getTree(),
-      (n) => n.type === 'Pressable' && n.props?.accessibilityRole === 'button' && n.props?.disabled === false,
-    )[0];
-    expect(enabledSave.props.accessibilityState).toEqual({ disabled: false });
+    // 4. Switch status to "Off · class not held" -> updates both radiogroups; pick "Holiday"
+    getStatusRadios(mark.getTree())[3].props.onPress();
+    mark.rerender();
+    expect(getStatusRadios(mark.getTree()).map((r) => r.props.accessibilityState)).toEqual([
+      { selected: false },
+      { selected: false },
+      { selected: false },
+      { selected: true },
+    ]);
+    const offReasonRadios = findAll(getReasonGroup(mark.getTree()), (n) => n.type === 'Pressable' && n.props?.accessibilityRole === 'radio');
+    expect(offReasonRadios.map((r) => [textOf(r), r.props.accessibilityState])).toEqual([
+      ['Cancelled', { selected: true }],
+      ['Holiday', { selected: false }],
+      ['Event', { selected: false }],
+    ]);
+    offReasonRadios[1].props.onPress();
+    mark.rerender();
+    const offReasonAfter = findAll(getReasonGroup(mark.getTree()), (n) => n.type === 'Pressable' && n.props?.accessibilityRole === 'radio');
+    expect(offReasonAfter.map((r) => [textOf(r), r.props.accessibilityState])).toEqual([
+      ['Cancelled', { selected: false }],
+      ['Holiday', { selected: true }],
+      ['Event', { selected: false }],
+    ]);
+    getSaveButton(mark.getTree()).props.onPress();
+    expect(onSave).toHaveBeenLastCalledWith('holiday', 'Holiday');
+
+    // 5. Switch status to "Present" -> hides Reason radiogroup, keeps Save enabled
+    getStatusRadios(mark.getTree())[0].props.onPress();
+    mark.rerender();
+    expect(getReasonGroup(mark.getTree())).toBeUndefined();
+    expect(getStatusRadios(mark.getTree())[0].props.accessibilityState).toEqual({ selected: true });
+    expect(getSaveButton(mark.getTree()).props.accessibilityState).toEqual({ disabled: false });
+    getSaveButton(mark.getTree()).props.onPress();
+    expect(onSave).toHaveBeenLastCalledWith('present', null);
+
+    // 6. Clear existing mark & reselect flow
+    mark.rerender({
+      visible: true,
+      title: 'Operating Systems',
+      current: 'exempt',
+      currentNote: 'Medical',
+      onSave,
+      onClose,
+    });
+    expect(getStatusRadios(mark.getTree())[1].props.accessibilityState).toEqual({ selected: true });
+    expect(textOf(getSaveButton(mark.getTree()))).toBe('Done');
+    const removeBtn = findAll(mark.getTree(), (n) => n.type === 'Pressable' && textOf(n).includes('Remove mark'))[0];
+    expect(removeBtn.props.accessibilityRole).toBe('button');
+    removeBtn.props.onPress();
+    expect(onSave).toHaveBeenLastCalledWith(null, null);
+
+    // Parent clears current -> null; sheet resets to unselected + disabled Save
+    mark.rerender({
+      visible: true,
+      title: 'Operating Systems',
+      current: null,
+      currentNote: null,
+      onSave,
+      onClose,
+    });
+    expect(getStatusRadios(mark.getTree()).every((r) => r.props.accessibilityState.selected === false)).toBe(true);
+    expect(getReasonGroup(mark.getTree())).toBeUndefined();
+    expect(getSaveButton(mark.getTree()).props.disabled).toBe(true);
+    expect(getSaveButton(mark.getTree()).props.accessibilityState).toEqual({ disabled: true });
+
+    // Reselect "Absent" -> Save enabled again and saves 'absent'
+    getStatusRadios(mark.getTree())[2].props.onPress();
+    mark.rerender();
+    expect(getStatusRadios(mark.getTree())[2].props.accessibilityState).toEqual({ selected: true });
+    expect(getSaveButton(mark.getTree()).props.disabled).toBe(false);
+    expect(getSaveButton(mark.getTree()).props.accessibilityState).toEqual({ disabled: false });
+    getSaveButton(mark.getTree()).props.onPress();
+    expect(onSave).toHaveBeenLastCalledWith('absent', null);
+
     mark.unmount();
   });
 
-  test('UniTabBar exposes tablist, badge label, FAB expanded state, Modal containment, BackHandler dismissal, and focus restoration', async () => {
+  test('UniTabBar multi-branching modal lifecycle: scrim, BackHandler, onRequestClose, focus restoration, and rapid open/close/unmount without leaking listeners', async () => {
     mockDueRows = [{ id: 1 }, { id: 2 }, { id: 3 }];
     mockSuggestion = { text: 'Mark OS lecture', route: '/attendance/mark' };
 
-    const navProps: any = {
+    const makeNavProps = (index = 0): any => ({
       state: {
-        index: 0,
+        index,
         routes: [
           { key: 'today-1', name: 'today' },
           { key: 'schedule-1', name: 'schedule' },
@@ -518,85 +821,168 @@ describe('Overlay modal containment and accessibility semantics', () => {
         ],
       },
       navigation: { emit: jest.fn(() => ({ defaultPrevented: false })), navigate: jest.fn() },
-    };
+    });
 
-    const bar = mountComponent(UniTabBar, navProps);
-    // Wait for dueThisWeek() promise chain to resolve, then rerender
+    const getFab = (tree: any) =>
+      findAll(tree, (n) => n.type === 'Pressable' && (n.props?.accessibilityLabel === 'Create' || n.props?.accessibilityLabel === 'Close create menu') && n.props?.accessibilityState?.expanded !== undefined)[0];
+    const getModal = (tree: any) => findAll(tree, (n) => n.type === 'Modal')[0];
+
+    const bar = mountComponent(UniTabBar, makeNavProps(0));
     await new Promise((r) => setImmediate(r));
     bar.rerender();
 
-    // Tab bar container is a tablist
-    const tablist = findAll(bar.getTree(), (n) => n.type === 'View' && n.props?.accessibilityRole === 'tablist');
-    expect(tablist).toHaveLength(1);
+    // Initial closed state: tablist present, FAB collapsed, no BackHandler listener, no premature focus restoration
+    expect(findAll(bar.getTree(), (n) => n.type === 'View' && n.props?.accessibilityRole === 'tablist')).toHaveLength(1);
+    const fabClosed = getFab(bar.getTree());
+    expect(fabClosed.props.accessibilityRole).toBe('button');
+    expect(fabClosed.props.accessibilityLabel).toBe('Create');
+    expect(fabClosed.props.accessibilityState).toEqual({ expanded: false });
+    expect(getModal(bar.getTree()).props.visible).toBe(false);
+    expect(backListeners).toHaveLength(0);
+    expect(mockSetAccessibilityFocus).not.toHaveBeenCalled();
 
-    // Tasks tab announces due badge count and hides visual badge from AT
-    const tasksTab = findAll(bar.getTree(), (n) => n.type === 'Pressable' && n.props?.accessibilityRole === 'tab' && String(n.props?.accessibilityLabel).startsWith('Tasks'))[0];
-    expect(tasksTab.props.accessibilityLabel).toBe('Tasks, 3 due');
-    const hiddenBadge = findAll(tasksTab, (n) => n.type === 'View' && n.props?.accessibilityElementsHidden === true);
-    expect(hiddenBadge).toHaveLength(1);
+    // Simulate RN attaching the native node ref to the FAB
+    fabClosed.props.ref.current = { _nativeTag: 4242 };
 
-    // FAB starts collapsed and has a ref
-    const fab = findAll(bar.getTree(), (n) => n.type === 'Pressable' && n.props?.accessibilityLabel === 'Create')[0];
-    expect(fab.props.accessibilityRole).toBe('button');
-    expect(fab.props.accessibilityState).toEqual({ expanded: false });
-    // Simulate RN attaching the native node ref
-    fab.props.ref.current = { _nativeTag: 4242 };
-
-    // Modal is initially hidden
-    const modalClosed = findAll(bar.getTree(), (n) => n.type === 'Modal')[0];
-    expect(modalClosed.props.visible).toBe(false);
-    expect(modalClosed.props.transparent).toBe(true);
-    expect(modalClosed.props.statusBarTranslucent).toBe(true);
-    expect(typeof modalClosed.props.onRequestClose).toBe('function');
-
-    // Open create menu
-    fab.props.onPress();
+    // 1. Open -> verify accessibilityViewIsModal, scrim role, hidden grabber, FAB expanded, 1 BackHandler listener
+    fabClosed.props.onPress();
     bar.rerender();
     await new Promise((r) => setImmediate(r));
     bar.rerender();
 
-    const fabOpen = findAll(bar.getTree(), (n) => n.type === 'Pressable' && n.props?.accessibilityLabel === 'Close create menu' && n.props?.accessibilityState?.expanded === true);
-    expect(fabOpen).toHaveLength(1);
-
-    const modalOpen = findAll(bar.getTree(), (n) => n.type === 'Modal')[0];
+    expect(getFab(bar.getTree()).props.accessibilityState).toEqual({ expanded: true });
+    expect(getFab(bar.getTree()).props.accessibilityLabel).toBe('Close create menu');
+    const modalOpen = getModal(bar.getTree());
     expect(modalOpen.props.visible).toBe(true);
-
-    // Inside Modal: scrim has button role, sheet has accessibilityViewIsModal, grabber is hidden, suggested + grid + add-course all have button role
+    expect(modalOpen.props.transparent).toBe(true);
+    expect(modalOpen.props.statusBarTranslucent).toBe(true);
+    expect(findAll(modalOpen, (n) => n.props?.accessibilityViewIsModal === true)).toHaveLength(1);
+    expect(findAll(modalOpen, (n) => n.type === 'View' && n.props?.accessibilityElementsHidden === true && n.props?.importantForAccessibility === 'no-hide-descendants')).toHaveLength(1);
     const scrim = findAll(modalOpen, (n) => n.type === 'Pressable' && n.props?.accessibilityLabel === 'Close create menu')[0];
     expect(scrim.props.accessibilityRole).toBe('button');
-
-    const modalSheet = findAll(modalOpen, (n) => n.props?.accessibilityViewIsModal === true);
-    expect(modalSheet).toHaveLength(1);
-
-    const hiddenGrabber = findAll(modalOpen, (n) => n.type === 'View' && n.props?.accessibilityElementsHidden === true && n.props?.importantForAccessibility === 'no-hide-descendants');
-    expect(hiddenGrabber).toHaveLength(1);
-
     const modalButtons = findAll(modalOpen, (n) => n.type === 'Pressable');
-    // 1 scrim + 1 suggested + 6 grid actions + 1 add-course = 9 buttons
     expect(modalButtons).toHaveLength(9);
-    for (const btn of modalButtons) {
-      expect(btn.props.accessibilityRole).toBe('button');
+    for (const btn of modalButtons) expect(btn.props.accessibilityRole).toBe('button');
+    expect(backListeners).toHaveLength(1);
+
+    // 2. Dismiss via scrim press -> verify closed, listener removed, focus restored, FAB collapsed
+    scrim.props.onPress();
+    bar.rerender();
+    expect(getModal(bar.getTree()).props.visible).toBe(false);
+    expect(getFab(bar.getTree()).props.accessibilityState).toEqual({ expanded: false });
+    expect(backListeners).toHaveLength(0);
+    expect(mockFindNodeHandle).toHaveBeenCalledWith(fabClosed.props.ref.current);
+    expect(mockSetAccessibilityFocus).toHaveBeenCalledWith(4242);
+
+    // 3. Reopen -> dismiss via Android BackHandler -> verify closed, listener removed, focus restored
+    mockSetAccessibilityFocus.mockClear();
+    getFab(bar.getTree()).props.onPress();
+    bar.rerender();
+    expect(getModal(bar.getTree()).props.visible).toBe(true);
+    expect(backListeners).toHaveLength(1);
+    expect(backListeners[0]()).toBe(true);
+    bar.rerender();
+    expect(getModal(bar.getTree()).props.visible).toBe(false);
+    expect(backListeners).toHaveLength(0);
+    expect(mockSetAccessibilityFocus).toHaveBeenCalledWith(4242);
+
+    // 4. Reopen -> dismiss via Modal onRequestClose -> verify closed, listener removed, focus restored
+    mockSetAccessibilityFocus.mockClear();
+    getFab(bar.getTree()).props.onPress();
+    bar.rerender();
+    expect(backListeners).toHaveLength(1);
+    getModal(bar.getTree()).props.onRequestClose();
+    bar.rerender();
+    expect(getModal(bar.getTree()).props.visible).toBe(false);
+    expect(backListeners).toHaveLength(0);
+    expect(mockSetAccessibilityFocus).toHaveBeenCalledWith(4242);
+
+    // 5. Rapid open/close toggles -> never leaks duplicate BackHandler listeners
+    for (let i = 0; i < 5; i++) {
+      getFab(bar.getTree()).props.onPress();
+      bar.rerender();
+      expect(getFab(bar.getTree()).props.accessibilityState).toEqual({ expanded: true });
+      expect(backListeners).toHaveLength(1);
+
+      getFab(bar.getTree()).props.onPress();
+      bar.rerender();
+      expect(getFab(bar.getTree()).props.accessibilityState).toEqual({ expanded: false });
+      expect(backListeners).toHaveLength(0);
     }
 
-    // Android hardware back press dismisses the menu and restores focus to FAB
+    // 6. Open and unmount while still open -> cleanup removes BackHandler listener without leaking
+    getFab(bar.getTree()).props.onPress();
+    bar.rerender();
     expect(backListeners).toHaveLength(1);
-    const handled = backListeners[0]();
-    expect(handled).toBe(true);
-    bar.rerender();
+    bar.unmount();
+    expect(backListeners).toHaveLength(0);
+  });
 
-    expect(findAll(bar.getTree(), (n) => n.type === 'Modal')[0].props.visible).toBe(false);
-    expect(mockBackRemove).toHaveBeenCalled();
-    expect(mockFindNodeHandle).toHaveBeenCalledWith(fab.props.ref.current);
-    expect(mockSetAccessibilityFocus).toHaveBeenCalledWith(4242);
+  test('UniTabBar Tasks badge transitions across 0, 1, and 99 due tasks and FAB collapsed -> expanded -> collapsed', async () => {
+    const makeNavProps = (index: number): any => ({
+      state: {
+        index,
+        routes: [
+          { key: 'today-1', name: 'today' },
+          { key: 'schedule-1', name: 'schedule' },
+          { key: 'work-1', name: 'work' },
+          { key: 'menu-1', name: 'menu' },
+        ],
+      },
+      navigation: { emit: jest.fn(() => ({ defaultPrevented: false })), navigate: jest.fn() },
+    });
 
-    // Re-open and dismiss via Modal onRequestClose to verify focus restoration again
-    mockSetAccessibilityFocus.mockClear();
-    fab.props.onPress();
-    bar.rerender();
-    findAll(bar.getTree(), (n) => n.type === 'Modal')[0].props.onRequestClose();
-    bar.rerender();
-    expect(findAll(bar.getTree(), (n) => n.type === 'Modal')[0].props.visible).toBe(false);
-    expect(mockSetAccessibilityFocus).toHaveBeenCalledWith(4242);
+    const getTasksTab = (tree: any) =>
+      findAll(tree, (n) => n.type === 'Pressable' && n.props?.accessibilityRole === 'tab' && String(n.props?.accessibilityLabel).startsWith('Tasks'))[0];
+    const getFab = (tree: any) =>
+      findAll(tree, (n) => n.type === 'Pressable' && (n.props?.accessibilityLabel === 'Create' || n.props?.accessibilityLabel === 'Close create menu') && n.props?.accessibilityState?.expanded !== undefined)[0];
+
+    // badge = 0
+    mockDueRows = [];
+    const bar = mountComponent(UniTabBar, makeNavProps(0));
+    await new Promise((r) => setImmediate(r));
+    bar.rerender(makeNavProps(0));
+    expect(getTasksTab(bar.getTree()).props.accessibilityLabel).toBe('Tasks');
+    expect(findAll(getTasksTab(bar.getTree()), (n) => n.type === 'View' && n.props?.accessibilityElementsHidden === true)).toHaveLength(0);
+
+    // badge = 1 (tab index change triggers dueThisWeek refresh)
+    mockDueRows = [{ id: 1 }];
+    bar.rerender(makeNavProps(1));
+    await new Promise((r) => setImmediate(r));
+    bar.rerender(makeNavProps(1));
+    const tab1 = getTasksTab(bar.getTree());
+    expect(tab1.props.accessibilityLabel).toBe('Tasks, 1 due');
+    const badge1 = findAll(tab1, (n) => n.type === 'View' && n.props?.accessibilityElementsHidden === true);
+    expect(badge1).toHaveLength(1);
+    expect(textOf(badge1[0])).toBe('1');
+
+    // badge = 99
+    mockDueRows = Array.from({ length: 99 }, (_, i) => ({ id: i + 1 }));
+    bar.rerender(makeNavProps(2));
+    await new Promise((r) => setImmediate(r));
+    bar.rerender(makeNavProps(2));
+    const tab99 = getTasksTab(bar.getTree());
+    expect(tab99.props.accessibilityLabel).toBe('Tasks, 99 due');
+    const badge99 = findAll(tab99, (n) => n.type === 'View' && n.props?.accessibilityElementsHidden === true);
+    expect(badge99).toHaveLength(1);
+    expect(textOf(badge99[0])).toBe('9+');
+
+    // Back to badge = 0
+    mockDueRows = [];
+    bar.rerender(makeNavProps(3));
+    await new Promise((r) => setImmediate(r));
+    bar.rerender(makeNavProps(3));
+    expect(getTasksTab(bar.getTree()).props.accessibilityLabel).toBe('Tasks');
+    expect(findAll(getTasksTab(bar.getTree()), (n) => n.type === 'View' && n.props?.accessibilityElementsHidden === true)).toHaveLength(0);
+
+    // FAB collapsed -> expanded -> collapsed
+    expect(getFab(bar.getTree()).props.accessibilityState).toEqual({ expanded: false });
+    getFab(bar.getTree()).props.onPress();
+    bar.rerender(makeNavProps(3));
+    expect(getFab(bar.getTree()).props.accessibilityState).toEqual({ expanded: true });
+    getFab(bar.getTree()).props.onPress();
+    bar.rerender(makeNavProps(3));
+    expect(getFab(bar.getTree()).props.accessibilityState).toEqual({ expanded: false });
 
     bar.unmount();
   });
