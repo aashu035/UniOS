@@ -1,19 +1,33 @@
-import { dark, FILE_COLORS, hue, light, tint } from '../theme';
+import { dark, FILE_COLORS, hue, light, tint, type UniPalette } from '../theme';
 import { colors } from '../../../tokens/colors';
 
 type RGB = [number, number, number];
 type RGBA = [number, number, number, number];
 
 function parseColor(input: string): RGBA {
-  const hex = /^#([0-9a-f]{6})$/i.exec(input.trim());
+  const trimmed = input.trim();
+
+  const shortHex = /^#([0-9a-f]{3})$/i.exec(trimmed);
+  if (shortHex) {
+    const [r, g, b] = shortHex[1].split('').map((ch) => parseInt(ch + ch, 16));
+    return [r, g, b, 1];
+  }
+
+  const hex = /^#([0-9a-f]{6})$/i.exec(trimmed);
   if (hex) {
     const n = parseInt(hex[1], 16);
     return [(n >> 16) & 255, (n >> 8) & 255, n & 255, 1];
   }
-  const rgba = /^rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)\s*(?:,\s*([0-9.]+)\s*)?\)$/i.exec(input.trim());
+
+  const rgba = /^rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)\s*(?:,\s*((?:\d+\.?\d*|\.\d+))\s*)?\)$/i.exec(trimmed);
   if (rgba) {
-    return [Number(rgba[1]), Number(rgba[2]), Number(rgba[3]), rgba[4] !== undefined ? Number(rgba[4]) : 1];
+    const alpha = rgba[4] !== undefined ? Number(rgba[4]) : 1;
+    if (Number.isNaN(alpha) || alpha < 0 || alpha > 1) {
+      throw new Error(`Invalid alpha value in color: ${input}`);
+    }
+    return [Number(rgba[1]), Number(rgba[2]), Number(rgba[3]), alpha];
   }
+
   throw new Error(`Unsupported color format: ${input}`);
 }
 
@@ -59,155 +73,259 @@ function contrastRatio(fg: string, bg: string, baseBg?: string): number {
 const AA_TEXT = 4.5;
 const AA_UI = 3.0;
 
-type ContrastCase = { label: string; fg: string; bg: string; base?: string };
+const PALETTES: ReadonlyArray<readonly ['light' | 'dark', UniPalette]> = [
+  ['light', light],
+  ['dark', dark],
+];
 
-describe('UniOS theme WCAG 2.2 Level AA contrast', () => {
-  describe('Light palette (UniPalette)', () => {
-    const textPairs: ContrastCase[] = [
-      { label: 'text on bg', fg: light.text, bg: light.bg },
-      { label: 'text on elev', fg: light.text, bg: light.elev },
-      { label: 'text on surface', fg: light.text, bg: light.surface },
-      { label: 'muted on bg', fg: light.muted, bg: light.bg },
-      { label: 'muted on elev', fg: light.muted, bg: light.elev },
-      { label: 'muted on surface', fg: light.muted, bg: light.surface },
-      { label: 'primary on elev', fg: light.primary, bg: light.elev },
-      { label: 'primary on primarySoft over elev', fg: light.primary, bg: light.primarySoft, base: light.elev },
-      { label: 'onPrimary on primary', fg: light.onPrimary, bg: light.primary },
-      { label: 'danger on elev', fg: light.danger, bg: light.elev },
-      { label: 'onDanger on danger', fg: light.onDanger, bg: light.danger },
-      { label: 'success on elev', fg: light.success, bg: light.elev },
-      { label: 'success on 14% tint over elev', fg: light.success, bg: tint(light.success, 14), base: light.elev },
-      { label: 'warn on elev', fg: light.warn, bg: light.elev },
-      { label: 'warn on 14% tint over elev', fg: light.warn, bg: tint(light.warn, 14), base: light.elev },
-      { label: 'leave on elev', fg: light.leave, bg: light.elev },
-      { label: 'leave on 14% tint over elev', fg: light.leave, bg: tint(light.leave, 14), base: light.elev },
-      { label: 'off on elev', fg: light.off, bg: light.elev },
-      { label: 'off on 14% tint over elev', fg: light.off, bg: tint(light.off, 14), base: light.elev },
-    ];
+const TEXT_TOKENS = ['text', 'muted', 'primary', 'success', 'warn', 'danger', 'leave', 'off'] as const;
+const SURFACES = ['bg', 'elev', 'surface'] as const;
 
-    test.each(textPairs)('$label meets WCAG 2.2 AA normal text (>= 4.5:1)', ({ fg, bg, base }) => {
+describe('WCAG 2.2 contrast helper edge cases', () => {
+  test('supports 3-digit hex shorthand identically to 6-digit hex', () => {
+    expect(parseColor('#fff')).toEqual([255, 255, 255, 1]);
+    expect(parseColor('#000')).toEqual([0, 0, 0, 1]);
+    expect(parseColor('#09c')).toEqual([0, 153, 204, 1]);
+    expect(parseColor('#AbC')).toEqual(parseColor('#AABBCC'));
+    expect(contrastRatio('#fff', '#000')).toBeCloseTo(21, 5);
+    expect(contrastRatio('#09c', '#fff')).toBeCloseTo(contrastRatio('#0099CC', '#FFFFFF'), 5);
+  });
+
+  test('returns 1:1 for identical colors and is symmetric for opaque pairs', () => {
+    expect(contrastRatio('#111827', '#111827')).toBeCloseTo(1, 5);
+    expect(contrastRatio('#fff', '#FFFFFF')).toBeCloseTo(1, 5);
+    expect(contrastRatio(light.primary, light.elev)).toBeCloseTo(contrastRatio(light.elev, light.primary), 5);
+    expect(contrastRatio(dark.danger, dark.surface)).toBeCloseTo(contrastRatio(dark.surface, dark.danger), 5);
+  });
+
+  test('composites translucent colors differently over light vs. dark surfaces', () => {
+    const black50OnLight = compositeOver('rgba(0,0,0,0.5)', '#FFFFFF');
+    const black50OnDark = compositeOver('rgba(0,0,0,0.5)', '#000000');
+    expect(black50OnLight).toEqual([128, 128, 128]);
+    expect(black50OnDark).toEqual([0, 0, 0]);
+
+    const white50OnDark = compositeOver('rgba(255,255,255,0.5)', '#000000');
+    const white50OnLight = compositeOver('rgba(255,255,255,0.5)', '#FFFFFF');
+    expect(white50OnDark).toEqual([128, 128, 128]);
+    expect(white50OnLight).toEqual([255, 255, 255]);
+
+    const tintedOnLight = contrastRatio(light.primary, tint(light.primary, 14), light.elev);
+    const tintedOnDark = contrastRatio(light.primary, tint(light.primary, 14), dark.bg);
+    expect(tintedOnLight).not.toBeCloseTo(tintedOnDark, 1);
+    expect(tintedOnLight).toBeGreaterThanOrEqual(AA_TEXT);
+  });
+
+  test('handles fully transparent (alpha=0), leading-dot alpha, and fully opaque (alpha=1) rgba()', () => {
+    expect(contrastRatio('rgba(0, 0, 0, 0)', '#FFFFFF')).toBeCloseTo(1, 5);
+    expect(contrastRatio('rgba(255, 255, 255, 0)', '#09090B')).toBeCloseTo(1, 5);
+    expect(contrastRatio('rgba(0, 0, 0, 1)', '#fff')).toBeCloseTo(21, 5);
+    expect(parseColor('rgba(10, 20, 30, .5)')).toEqual([10, 20, 30, 0.5]);
+  });
+
+  test('throws on unsupported color formats or non-opaque base backgrounds', () => {
+    expect(() => parseColor('hsl(200, 50%, 50%)')).toThrow(/Unsupported color format/);
+    expect(() => parseColor('#12345')).toThrow(/Unsupported color format/);
+    expect(() => parseColor('rgba(0,0,0,1.5)')).toThrow(/Invalid alpha/);
+    expect(() => compositeOver('#000', 'rgba(255,255,255,0.5)')).toThrow(/Base background must be opaque/);
+  });
+});
+
+describe('UniOS theme WCAG 2.2 Level AA exhaustive combinatorial matrix', () => {
+  describe.each(PALETTES)('%s palette (UniPalette)', (_mode, palette) => {
+    type MatrixCase = { label: string; fg: string; bg: string; base?: string };
+
+    const matrixCases: MatrixCase[] = [];
+    for (const fgKey of TEXT_TOKENS) {
+      const fg = palette[fgKey];
+      for (const surfaceKey of SURFACES) {
+        const surface = palette[surfaceKey];
+        matrixCases.push(
+          { label: `${fgKey} on ${surfaceKey}`, fg, bg: surface },
+          { label: `${fgKey} on tint(${fgKey}, 14) over ${surfaceKey}`, fg, bg: tint(fg, 14), base: surface },
+          { label: `${fgKey} on primarySoft over ${surfaceKey}`, fg, bg: palette.primarySoft, base: surface },
+        );
+      }
+    }
+
+    test.each(matrixCases)('$label meets WCAG 2.2 SC 1.4.3 normal text (>= 4.5:1)', ({ fg, bg, base }) => {
       expect(contrastRatio(fg, bg, base)).toBeGreaterThanOrEqual(AA_TEXT);
     });
 
-    const uiPairs: ContrastCase[] = [
-      { label: 'border on elev', fg: light.border, bg: light.elev },
-      { label: 'border on surface', fg: light.border, bg: light.surface },
-      { label: 'border on bg', fg: light.border, bg: light.bg },
+    const buttonCases: MatrixCase[] = [
+      { label: 'onPrimary on primary', fg: palette.onPrimary, bg: palette.primary },
+      { label: 'onDanger on danger', fg: palette.onDanger, bg: palette.danger },
     ];
 
-    test.each(uiPairs)('$label meets WCAG 2.2 SC 1.4.11 UI boundary (>= 3.0:1)', ({ fg, bg }) => {
+    test.each(buttonCases)('button foreground $label meets WCAG 2.2 SC 1.4.3 (>= 4.5:1)', ({ fg, bg }) => {
+      expect(contrastRatio(fg, bg)).toBeGreaterThanOrEqual(AA_TEXT);
+    });
+
+    const borderCases: MatrixCase[] = SURFACES.map((surfaceKey) => ({
+      label: `border on ${surfaceKey}`,
+      fg: palette.border,
+      bg: palette[surfaceKey],
+    }));
+
+    test.each(borderCases)('UI boundary $label meets WCAG 2.2 SC 1.4.11 (>= 3.0:1)', ({ fg, bg }) => {
       expect(contrastRatio(fg, bg)).toBeGreaterThanOrEqual(AA_UI);
     });
   });
 
-  describe('Dark palette (UniPalette)', () => {
-    const textPairs: ContrastCase[] = [
-      { label: 'text on bg', fg: dark.text, bg: dark.bg },
-      { label: 'text on elev', fg: dark.text, bg: dark.elev },
-      { label: 'text on surface', fg: dark.text, bg: dark.surface },
-      { label: 'muted on bg', fg: dark.muted, bg: dark.bg },
-      { label: 'muted on elev', fg: dark.muted, bg: dark.elev },
-      { label: 'muted on surface', fg: dark.muted, bg: dark.surface },
-      { label: 'primary on elev', fg: dark.primary, bg: dark.elev },
-      { label: 'primary on primarySoft over elev', fg: dark.primary, bg: dark.primarySoft, base: dark.elev },
-      { label: 'onPrimary on primary', fg: dark.onPrimary, bg: dark.primary },
-      { label: 'danger on elev', fg: dark.danger, bg: dark.elev },
-      { label: 'danger on 14% tint over elev', fg: dark.danger, bg: tint(dark.danger, 14), base: dark.elev },
-      { label: 'onDanger on danger', fg: dark.onDanger, bg: dark.danger },
-      { label: 'success on elev', fg: dark.success, bg: dark.elev },
-      { label: 'success on 14% tint over elev', fg: dark.success, bg: tint(dark.success, 14), base: dark.elev },
-      { label: 'warn on elev', fg: dark.warn, bg: dark.elev },
-      { label: 'warn on 14% tint over elev', fg: dark.warn, bg: tint(dark.warn, 14), base: dark.elev },
-      { label: 'leave on elev', fg: dark.leave, bg: dark.elev },
-      { label: 'leave on 14% tint over elev', fg: dark.leave, bg: tint(dark.leave, 14), base: dark.elev },
-      { label: 'off on elev', fg: dark.off, bg: dark.elev },
-      { label: 'off on 14% tint over elev', fg: dark.off, bg: tint(dark.off, 14), base: dark.elev },
-    ];
+  describe('Category hues and FILE_COLORS matrix', () => {
+    const lightBackgrounds = [
+      ['#FFFFFF', '#FFFFFF'],
+      ['light.bg', light.bg],
+      ['light.elev', light.elev],
+      ['light.surface', light.surface],
+    ] as const;
 
-    test.each(textPairs)('$label meets WCAG 2.2 AA normal text (>= 4.5:1)', ({ fg, bg, base }) => {
-      expect(contrastRatio(fg, bg, base)).toBeGreaterThanOrEqual(AA_TEXT);
-    });
+    const darkBackgrounds = [
+      ['dark.bg', dark.bg],
+      ['dark.elev', dark.elev],
+    ] as const;
 
-    const uiPairs: ContrastCase[] = [
-      { label: 'border on elev', fg: dark.border, bg: dark.elev },
-      { label: 'border on surface', fg: dark.border, bg: dark.surface },
-      { label: 'border on bg', fg: dark.border, bg: dark.bg },
-    ];
-
-    test.each(uiPairs)('$label meets WCAG 2.2 SC 1.4.11 UI boundary (>= 3.0:1)', ({ fg, bg }) => {
-      expect(contrastRatio(fg, bg)).toBeGreaterThanOrEqual(AA_UI);
-    });
-  });
-
-  describe('Category hues and file colors', () => {
-    test.each(Object.entries(hue))('hue.%s (%s) meets 4.5:1 against #FFFFFF', (_name, hex) => {
-      expect(contrastRatio(hex, '#FFFFFF')).toBeGreaterThanOrEqual(AA_TEXT);
-    });
-
-    test.each(Object.entries(FILE_COLORS))('FILE_COLORS.%s (%s) meets 4.5:1 against #FFFFFF', (_name, hex) => {
-      expect(contrastRatio(hex, '#FFFFFF')).toBeGreaterThanOrEqual(AA_TEXT);
-    });
-  });
-
-  describe('Mirrored tokens/colors.ts', () => {
-    const lightMirrorPairs: Array<[string, string, string]> = [
-      ['light.text on background', colors.light.text, colors.light.background],
-      ['light.textMuted on background', colors.light.textMuted, colors.light.background],
-      ['light.textMuted on surface', colors.light.textMuted, colors.light.surface],
-      ['light.primary on background', colors.light.primary, colors.light.background],
-      ['light.onPrimary on primary', colors.light.onPrimary, colors.light.primary],
-      ['light.danger on background', colors.light.danger, colors.light.background],
-      ['light.onDanger on danger', colors.light.onDanger, colors.light.danger],
-      ['light.success on background', colors.light.success, colors.light.background],
-      ['light.warning on background', colors.light.warning, colors.light.background],
-      ['light.leave on background', colors.light.leave, colors.light.background],
-      ['light.attendanceStatus.present on bg', colors.light.attendanceStatus.present.color, colors.light.attendanceStatus.present.bg],
-      ['light.attendanceStatus.absent on bg', colors.light.attendanceStatus.absent.color, colors.light.attendanceStatus.absent.bg],
-      ['light.attendanceStatus.exempt on bg', colors.light.attendanceStatus.exempt.color, colors.light.attendanceStatus.exempt.bg],
-      ['light.attendanceStatus.cancelled on bg', colors.light.attendanceStatus.cancelled.color, colors.light.attendanceStatus.cancelled.bg],
-      ['light.attendanceType.theory on bg', colors.light.attendanceType.theory.color, colors.light.attendanceType.theory.bg],
-      ['light.attendanceType.lab on bg', colors.light.attendanceType.lab.color, colors.light.attendanceType.lab.bg],
-    ];
-
-    test.each(lightMirrorPairs)('%s meets >= 4.5:1', (_label, fg, bg) => {
-      expect(contrastRatio(fg, bg)).toBeGreaterThanOrEqual(AA_TEXT);
-    });
-
-    const darkMirrorPairs: Array<[string, string, string]> = [
-      ['dark.text on background', colors.dark.text, colors.dark.background],
-      ['dark.textMuted on surface', colors.dark.textMuted, colors.dark.surface],
-      ['dark.primary on surface', colors.dark.primary, colors.dark.surface],
-      ['dark.onPrimary on primary', colors.dark.onPrimary, colors.dark.primary],
-      ['dark.danger on surface', colors.dark.danger, colors.dark.surface],
-      ['dark.onDanger on danger', colors.dark.onDanger, colors.dark.danger],
-      ['dark.success on surface', colors.dark.success, colors.dark.surface],
-      ['dark.warning on surface', colors.dark.warning, colors.dark.surface],
-      ['dark.leave on surface', colors.dark.leave, colors.dark.surface],
-      ['dark.attendanceStatus.present on bg', colors.dark.attendanceStatus.present.color, colors.dark.attendanceStatus.present.bg],
-      ['dark.attendanceStatus.absent on bg', colors.dark.attendanceStatus.absent.color, colors.dark.attendanceStatus.absent.bg],
-      ['dark.attendanceStatus.exempt on bg', colors.dark.attendanceStatus.exempt.color, colors.dark.attendanceStatus.exempt.bg],
-      ['dark.attendanceStatus.cancelled on bg', colors.dark.attendanceStatus.cancelled.color, colors.dark.attendanceStatus.cancelled.bg],
-      ['dark.attendanceType.theory on bg', colors.dark.attendanceType.theory.color, colors.dark.attendanceType.theory.bg],
-      ['dark.attendanceType.lab on bg', colors.dark.attendanceType.lab.color, colors.dark.attendanceType.lab.bg],
-    ];
-
-    test.each(darkMirrorPairs)('%s meets >= 4.5:1', (_label, fg, bg) => {
-      expect(contrastRatio(fg, bg)).toBeGreaterThanOrEqual(AA_TEXT);
-    });
-
-    test('light and dark borders meet >= 3.0:1 UI boundary contrast', () => {
-      expect(contrastRatio(colors.light.border, colors.light.background)).toBeGreaterThanOrEqual(AA_UI);
-      expect(contrastRatio(colors.light.border, colors.light.surface)).toBeGreaterThanOrEqual(AA_UI);
-      expect(contrastRatio(colors.dark.border, colors.dark.surface)).toBeGreaterThanOrEqual(AA_UI);
-      expect(contrastRatio(colors.dark.border, colors.dark.surfaceElevated)).toBeGreaterThanOrEqual(AA_UI);
-    });
-
-    test.each(colors.subjects.map((s, i) => [`subjects[${i}] (${s.base})`, s.base, s.bg] as const))(
-      '%s meets >= 4.5:1 against #FFFFFF and its tinted bg',
-      (_label, base, bg) => {
-        expect(contrastRatio(base, '#FFFFFF')).toBeGreaterThanOrEqual(AA_TEXT);
-        expect(contrastRatio(base, bg)).toBeGreaterThanOrEqual(AA_TEXT);
-      },
+    const hueLightCases = Object.entries(hue).flatMap(([name, hex]) =>
+      lightBackgrounds.map(([bgName, bgHex]) => ({
+        label: `hue.${name} (${hex}) on ${bgName}`,
+        fg: hex,
+        bg: bgHex,
+      })),
     );
+
+    test.each(hueLightCases)('$label meets WCAG 2.2 SC 1.4.3 (>= 4.5:1)', ({ fg, bg }) => {
+      expect(contrastRatio(fg, bg)).toBeGreaterThanOrEqual(AA_TEXT);
+    });
+
+    const hueDarkCases = Object.entries(hue).flatMap(([name, hex]) =>
+      darkBackgrounds.map(([bgName, bgHex]) => ({
+        label: `hue.${name} (${hex}) on ${bgName}`,
+        fg: hex,
+        bg: bgHex,
+      })),
+    );
+
+    test.each(hueDarkCases)('$label meets WCAG 2.2 SC 1.4.11 graphical/UI (>= 3.0:1)', ({ fg, bg }) => {
+      expect(contrastRatio(fg, bg)).toBeGreaterThanOrEqual(AA_UI);
+    });
+
+    const fileColorLightCases = Object.entries(FILE_COLORS).flatMap(([name, hex]) =>
+      lightBackgrounds.map(([bgName, bgHex]) => ({
+        label: `FILE_COLORS.${name} (${hex}) on ${bgName}`,
+        fg: hex,
+        bg: bgHex,
+      })),
+    );
+
+    test.each(fileColorLightCases)('$label meets WCAG 2.2 SC 1.4.3 (>= 4.5:1)', ({ fg, bg }) => {
+      expect(contrastRatio(fg, bg)).toBeGreaterThanOrEqual(AA_TEXT);
+    });
+
+    const fileColorDarkCases = Object.entries(FILE_COLORS).flatMap(([name, hex]) =>
+      darkBackgrounds.map(([bgName, bgHex]) => ({
+        label: `FILE_COLORS.${name} (${hex}) on ${bgName}`,
+        fg: hex,
+        bg: bgHex,
+      })),
+    );
+
+    test.each(fileColorDarkCases)('$label meets WCAG 2.2 SC 1.4.11 graphical/UI (>= 3.0:1)', ({ fg, bg }) => {
+      expect(contrastRatio(fg, bg)).toBeGreaterThanOrEqual(AA_UI);
+    });
+  });
+
+  describe('Mirrored tokens/colors.ts full matrix', () => {
+    const tokenModes = [
+      ['light', colors.light],
+      ['dark', colors.dark],
+    ] as const;
+
+    const tokenForegrounds = ['text', 'textMuted', 'primary', 'accent', 'danger', 'success', 'warning', 'leave'] as const;
+    const tokenSurfaces = ['background', 'surface', 'surfaceElevated'] as const;
+
+    describe.each(tokenModes)('colors.%s', (mode, palette) => {
+      const surfaceCases = tokenForegrounds.flatMap((fgKey) =>
+        tokenSurfaces.map((surfaceKey) => ({
+          label: `${mode}.${fgKey} on ${surfaceKey}`,
+          fg: palette[fgKey],
+          bg: palette[surfaceKey],
+        })),
+      );
+
+      test.each(surfaceCases)('$label meets WCAG 2.2 SC 1.4.3 (>= 4.5:1)', ({ fg, bg }) => {
+        expect(contrastRatio(fg, bg)).toBeGreaterThanOrEqual(AA_TEXT);
+      });
+
+      const buttonCases = [
+        { label: `${mode}.onPrimary on primary`, fg: palette.onPrimary, bg: palette.primary },
+        { label: `${mode}.onDanger on danger`, fg: palette.onDanger, bg: palette.danger },
+      ];
+
+      test.each(buttonCases)('$label meets WCAG 2.2 SC 1.4.3 (>= 4.5:1)', ({ fg, bg }) => {
+        expect(contrastRatio(fg, bg)).toBeGreaterThanOrEqual(AA_TEXT);
+      });
+
+      const borderCases = tokenSurfaces.map((surfaceKey) => ({
+        label: `${mode}.border on ${surfaceKey}`,
+        fg: palette.border,
+        bg: palette[surfaceKey],
+      }));
+
+      test.each(borderCases)('$label meets WCAG 2.2 SC 1.4.11 (>= 3.0:1)', ({ fg, bg }) => {
+        expect(contrastRatio(fg, bg)).toBeGreaterThanOrEqual(AA_UI);
+      });
+
+      const statusCases = Object.entries(palette.attendanceStatus).map(([status, cfg]) => ({
+        label: `${mode}.attendanceStatus.${status} color on bg`,
+        fg: cfg.color,
+        bg: cfg.bg,
+      }));
+
+      test.each(statusCases)('$label meets WCAG 2.2 SC 1.4.3 (>= 4.5:1)', ({ fg, bg }) => {
+        expect(contrastRatio(fg, bg)).toBeGreaterThanOrEqual(AA_TEXT);
+      });
+
+      const typeCases = Object.entries(palette.attendanceType).map(([kind, cfg]) => ({
+        label: `${mode}.attendanceType.${kind} color on bg`,
+        fg: cfg.color,
+        bg: cfg.bg,
+      }));
+
+      test.each(typeCases)('$label meets WCAG 2.2 SC 1.4.3 (>= 4.5:1)', ({ fg, bg }) => {
+        expect(contrastRatio(fg, bg)).toBeGreaterThanOrEqual(AA_TEXT);
+      });
+    });
+
+    describe('Error and fallback screens (app/_layout.tsx)', () => {
+      const fallbackTextCases = [
+        { label: 'AppErrorBoundary heading (danger on background)', fg: colors.light.danger, bg: colors.light.background },
+        { label: 'AppErrorBoundary message (textMuted on background)', fg: colors.light.textMuted, bg: colors.light.background },
+        { label: 'DatabaseErrorScreen error text (text on background)', fg: colors.light.text, bg: colors.light.background },
+        { label: 'Error screen primary action text (primary on background)', fg: colors.light.primary, bg: colors.light.background },
+        { label: 'Error screen contained button (onPrimary on primary)', fg: colors.light.onPrimary, bg: colors.light.primary },
+        { label: 'Error screen destructive button (onDanger on danger)', fg: colors.light.onDanger, bg: colors.light.danger },
+      ];
+
+      test.each(fallbackTextCases)('$label meets WCAG 2.2 SC 1.4.3 (>= 4.5:1)', ({ fg, bg }) => {
+        expect(contrastRatio(fg, bg)).toBeGreaterThanOrEqual(AA_TEXT);
+      });
+
+      test('Error screen outlined button border meets WCAG 2.2 SC 1.4.11 (>= 3.0:1)', () => {
+        expect(contrastRatio(colors.light.border, colors.light.background)).toBeGreaterThanOrEqual(AA_UI);
+      });
+    });
+
+    describe('Subject tokens matrix', () => {
+      const subjectCases = colors.subjects.flatMap((subject, i) => [
+        { label: `subjects[${i}] (${subject.base}) on #FFFFFF`, fg: subject.base, bg: '#FFFFFF' },
+        { label: `subjects[${i}] (${subject.base}) on tinted bg (${subject.bg})`, fg: subject.base, bg: subject.bg },
+        { label: `subjects[${i}] (${subject.base}) on light.background`, fg: subject.base, bg: colors.light.background },
+        { label: `subjects[${i}] (${subject.base}) on light.surface`, fg: subject.base, bg: colors.light.surface },
+        { label: `subjects[${i}] (${subject.base}) on light.surfaceElevated`, fg: subject.base, bg: colors.light.surfaceElevated },
+      ]);
+
+      test.each(subjectCases)('$label meets WCAG 2.2 SC 1.4.3 (>= 4.5:1)', ({ fg, bg }) => {
+        expect(contrastRatio(fg, bg)).toBeGreaterThanOrEqual(AA_TEXT);
+      });
+    });
   });
 });

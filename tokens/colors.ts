@@ -5,25 +5,25 @@ export const colors = {
     surfaceElevated: '#FFFFFF',
     text: '#111827',
     textMuted: '#4B5563',
-    primary: '#1D61E7',     // From Stitch mockups (was Apple/Linear #111827)
+    primary: '#154EC2',     // From Stitch mockups (was Apple/Linear #111827)
     onPrimary: '#FFFFFF',
     primaryMuted: '#60a5fa',
     accent: '#0066CC',
     border: '#737A86',
-    danger: '#DC2626',
+    danger: '#B41B1B',
     onDanger: '#FFFFFF',
     success: '#156A34',
-    warning: '#9A4D00',
+    warning: '#8F4700',
     leave: '#0B6981',
     attendanceStatus: {
       present: { color: '#156A34', border: '#86EFAC', bg: '#F0FDF4' },
-      absent: { color: '#DC2626', border: '#FCA5A5', bg: '#FFF7F7' },
-      exempt: { color: '#9A4D00', border: '#FCD34D', bg: '#FFFBEB' },
+      absent: { color: '#B41B1B', border: '#FCA5A5', bg: '#FFF7F7' },
+      exempt: { color: '#8F4700', border: '#FCD34D', bg: '#FFFBEB' },
       cancelled: { color: '#4B5563', border: '#D1D5DB', bg: '#F3F4F6' }
     },
     attendanceType: {
       theory: { color: '#1D5FD6', bg: '#EFF6FF' },
-      lab: { color: '#9A4D00', bg: '#FEFCE8' }
+      lab: { color: '#8F4700', bg: '#FEFCE8' }
     },
     calendar: {
       weekdayGroupA: '#F0FDF4',
@@ -35,25 +35,25 @@ export const colors = {
     surface: '#18181B',
     surfaceElevated: '#27272A',
     text: '#FAFAFA',
-    textMuted: '#A1A1AA',
-    primary: '#60A5FA',
+    textMuted: '#B0B0B8',
+    primary: '#75B5FF',
     onPrimary: '#09090B',
     primaryMuted: '#2563EB',
-    accent: '#60A5FA',
+    accent: '#75B5FF',
     border: '#767680',
-    danger: '#F87171',
+    danger: '#FCA5A5',
     onDanger: '#09090B',
     success: '#22C55E',
     warning: '#F59E0B',
     leave: '#22D3EE',
     attendanceStatus: {
       present: { color: '#22C55E', border: '#14532D', bg: '#052E16' },
-      absent: { color: '#F87171', border: '#7F1D1D', bg: '#450A0A' },
+      absent: { color: '#FCA5A5', border: '#7F1D1D', bg: '#450A0A' },
       exempt: { color: '#F59E0B', border: '#78350F', bg: '#451A03' },
-      cancelled: { color: '#9CA3AF', border: '#374151', bg: '#1F2937' }
+      cancelled: { color: '#B0B7C3', border: '#374151', bg: '#1F2937' }
     },
     attendanceType: {
-      theory: { color: '#60A5FA', bg: '#172554' },
+      theory: { color: '#75B5FF', bg: '#172554' },
       lab: { color: '#FCD34D', bg: '#713F12' }
     },
     calendar: {
