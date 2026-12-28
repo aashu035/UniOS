@@ -6,7 +6,8 @@ module.exports = {
   testEnvironment: 'node',
   moduleNameMapper: {
     '^react-native$': '<rootDir>/__mocks__/react-native.js',
-    '^expo-sqlite$': '<rootDir>/__mocks__/expo-sqlite.js'
+    '^expo-sqlite$': '<rootDir>/__mocks__/expo-sqlite.js',
+    '^expo-sqlite/kv-store$': '<rootDir>/__mocks__/expo-sqlite-kv-store.js'
   },
   transformIgnorePatterns: [
     'node_modules/(?!(drizzle-orm)/)'

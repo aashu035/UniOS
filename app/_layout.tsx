@@ -11,6 +11,7 @@ import { useRouter, useSegments } from 'expo-router';
 import { ProfileContext } from '../core/context/ProfileContext';
 import * as FileSystem from 'expo-file-system/legacy';
 import { FileManager } from '../core/fs/FileManager';
+import { Prefs } from '../core/settings/prefs';
 import { ToastProvider } from '../components/uni/Toast';
 import * as Sentry from '@sentry/react-native';
 import { isRunningInExpoGo } from 'expo';
@@ -139,6 +140,7 @@ function DatabaseErrorScreen({ error, onRetry }: { error: Error; onRetry: () => 
               const dbPath = `${FileSystem.documentDirectory}SQLite/unios.db`;
               for (const f of [dbPath, `${dbPath}-wal`, `${dbPath}-shm`]) await FileSystem.deleteAsync(f, { idempotent: true });
               await FileManager.deleteAllOwnFiles().catch(() => 0); // uploads and photo go too, as the dialog says
+              Prefs.clearAll();
               reloadApp();
             } catch (e) {
               console.error('Failed to reset database:', e);

@@ -2,7 +2,7 @@ import { eq } from 'drizzle-orm';
 import type { Q } from '../../core/db/atomic';
 import { attendance } from '../attendance/model';
 import { dayRules, scheduleExceptions } from './model';
-import { CalendarService } from './service';
+import { CalendarService, type RunningScheduleInputs } from './service';
 
 const ISO = /^\d{4}-\d{2}-\d{2}$/;
 const COUNTED = new Set(['present', 'absent', 'exempt']);
@@ -62,21 +62,99 @@ export function reconcileMarks(q: Q, dates: Iterable<string>) {
  * counting on a day off, or Off on a normal day) heals itself.
  */
 export function reconcileAllMarks(q: Q) {
+  const allDayRules = q.select().from(dayRules).all();
+  const allExceptions = q.select().from(scheduleExceptions).all();
+  const allAttendance = q.select().from(attendance).all();
+
   const dates = new Set<string>();
-  for (const r of q.select().from(dayRules).all()) { dates.add(r.date); if (r.borrowedDate) dates.add(r.borrowedDate); }
-  for (const e of q.select().from(scheduleExceptions).all()) { dates.add(e.specificDate); if (e.targetDate) dates.add(e.targetDate); }
-  for (const m of q.select().from(attendance).all()) {
+  for (const r of allDayRules) { dates.add(r.date); if (r.borrowedDate) dates.add(r.borrowedDate); }
+  for (const e of allExceptions) { dates.add(e.specificDate); if (e.targetDate) dates.add(e.targetDate); }
+  for (const m of allAttendance) {
     if (WAS.test(m.notes ?? '')) { dates.add(m.date); const own = dateOfId(m.occurrenceId ?? ''); if (own) dates.add(own); }
   }
+
   // Check close dates together and far-apart ones separately, so the schedule is never
   // expanded across months that have no changes.
   const sorted = [...dates].filter((d) => ISO.test(d)).sort();
+  if (!sorted.length) return;
+
+  const moves = allExceptions.filter((ex) => ex.action === 'move' && ex.targetDate);
+  const marksByDate = new Map<string, (typeof attendance.$inferSelect)[]>();
+  const addMarkToDate = (d: string, m: typeof attendance.$inferSelect) => {
+    const list = marksByDate.get(d);
+    if (list) list.push(m);
+    else marksByDate.set(d, [m]);
+  };
+  for (const m of allAttendance) {
+    if (!m.occurrenceId) continue;
+    const own = dateOfId(m.occurrenceId);
+    if (own) addMarkToDate(own, m);
+    if (ISO.test(m.date) && m.date !== own) addMarkToDate(m.date, m);
+  }
+
+  let scheduleInputs: RunningScheduleInputs | null = null;
+
+  const reconcileCluster = (group: string[]) => {
+    const days = new Set(group);
+    if (!days.size) return;
+
+    for (let grew = true; grew;) {
+      grew = false;
+      for (const ex of moves) {
+        if (days.has(ex.specificDate) !== days.has(ex.targetDate!)) {
+          days.add(ex.specificDate);
+          days.add(ex.targetDate!);
+          grew = true;
+        }
+      }
+    }
+
+    const markSet = new Set<typeof attendance.$inferSelect>();
+    for (const d of days) {
+      const list = marksByDate.get(d);
+      if (!list) continue;
+      for (const m of list) markSet.add(m);
+    }
+    if (!markSet.size) return;
+
+    if (!scheduleInputs) {
+      scheduleInputs = CalendarService.loadRunningScheduleInputs(q, {
+        dayRules: allDayRules,
+        scheduleExceptions: allExceptions,
+      });
+    }
+
+    const clusterDates = [...new Set([...days, ...[...markSet].map((m) => m.date).filter((d) => ISO.test(d))])].sort();
+    const running = CalendarService.runningOccurrenceIdsIn(
+      scheduleInputs,
+      clusterDates[0],
+      clusterDates[clusterDates.length - 1]
+    );
+
+    for (const m of markSet) {
+      const prev = WAS.exec(m.notes ?? '')?.[1];
+      if (running.has(m.occurrenceId!)) {
+        if (prev) {
+          const restored = prev as 'present' | 'absent' | 'exempt';
+          q.update(attendance).set({ status: restored, notes: null }).where(eq(attendance.id, m.id)).run();
+          m.status = restored;
+          m.notes = null;
+        }
+      } else if (COUNTED.has(m.status)) {
+        const shadowedNote = `was:${m.status}`;
+        q.update(attendance).set({ status: 'cancelled', notes: shadowedNote }).where(eq(attendance.id, m.id)).run();
+        m.status = 'cancelled';
+        m.notes = shadowedNote;
+      }
+    }
+  };
+
   let group: string[] = [];
   for (const d of sorted) {
-    if (group.length && daysBetween(group[group.length - 1], d) > 14) { reconcileMarks(q, group); group = []; }
+    if (group.length && daysBetween(group[group.length - 1], d) > 14) { reconcileCluster(group); group = []; }
     group.push(d);
   }
-  reconcileMarks(q, group);
+  reconcileCluster(group);
 }
 
 const daysBetween = (a: string, b: string) => Math.round((Date.UTC(+b.slice(0, 4), +b.slice(5, 7) - 1, +b.slice(8, 10)) - Date.UTC(+a.slice(0, 4), +a.slice(5, 7) - 1, +a.slice(8, 10))) / 86400000);
