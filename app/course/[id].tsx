@@ -7,9 +7,8 @@ import { Card, Chip, Empty, ListCard, Ring, Rise, RoundButton, Screen, Segmented
 import { FILE_COLORS, tint, useUni, listRow } from '../../components/uni/theme';
 import { fileKind } from '../../domains/academic/derive';
 import { useAcademic } from '../../domains/academic/hooks';
-import { loadWindow, type Occ } from '../../domains/academic/snapshot';
+import { courseComponentsOf, loadWindow, type Occ } from '../../domains/academic/snapshot';
 import { addDays, clock, dayName, daysBetween, isDone, minutesOf, relDue, shortDate, taskKind, verdict, WEEKDAY_SHORT } from '../../domains/academic/logic';
-import { CourseOverviewService, type CourseOverview } from '../../domains/workspace/CourseOverviewService';
 
 type Tab = 'overview' | 'files' | 'tasks' | 'att';
 const TYPE_LABEL: Record<string, string> = { theory: 'Theory', lab: 'Lab', tutorial: 'Tutorial' };
@@ -20,7 +19,6 @@ export default function CourseDetail() {
   const { id, tab: tabParam } = useLocalSearchParams<{ id: string; tab?: string }>();
   const courseId = Number(id);
   const { data, reload } = useAcademic();
-  const [detail, setDetail] = useState<CourseOverview | null>(null);
   const [tab, setTab] = useState<Tab>(tabParam === 'files' || tabParam === 'tasks' || tabParam === 'att' ? tabParam : 'overview');
   const [toastMsg, setToastMsg] = useState<{ msg: string; undo?: () => Promise<void> } | null>(null);
   const toastTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -36,12 +34,10 @@ export default function CourseDetail() {
     if (!data) return;
     const firstMark = data.records.filter((r) => r.workspaceId === courseId).map((r) => r.date).sort()[0];
     const from = data.semester?.startDate ?? (firstMark && firstMark < addDays(data.today, -120) ? firstMark : addDays(data.today, -120));
-    loadWindow(from, data.today, data.today)
-      .then((occ) => setHistory(occ.filter((o) => o.workspaceId === courseId)))
+    loadWindow(from, data.today, data.today, courseId, data)
+      .then(setHistory)
       .catch(() => setHistory(null));
   }, [data, courseId]);
-
-  useEffect(() => { CourseOverviewService.getCourseDetail(courseId).then(setDetail).catch(() => setDetail(null)); }, [courseId, data]);
 
   const top = (
     <View style={styles.top}>
@@ -69,6 +65,7 @@ export default function CourseDetail() {
     .map((t) => ({ ...t, days: t.dueDate ? daysBetween(data.today, t.dueDate) : null }))
     .sort((a, b) => Number(isDone(a.status)) - Number(isDone(b.status)) || (a.days ?? 9999) - (b.days ?? 9999));
   const portal = data.portal.find((x) => x.workspaceId === c.id);
+  const components = courseComponentsOf(data, courseId);
   const kinds = c.componentTypes.map((t) => TYPE_LABEL[t] ?? t).join(' + ');
 
   const taskRow = (t: (typeof tasks)[number]) => {
@@ -126,7 +123,7 @@ export default function CourseDetail() {
           <>
             <Card style={{ gap: 12 }}>
               <T w={800} size={13}>Parts and weekly slots</T>
-              {(detail?.components ?? []).map((comp) => (
+              {components.map((comp) => (
                 <View key={comp.id} style={{ flexDirection: 'row', gap: 10 }}>
                   <Chip label={(TYPE_LABEL[comp.type] ?? comp.type).toUpperCase()} color={c.color} bg={tint(c.color)} />
                   <View style={{ flex: 1 }}>
@@ -135,7 +132,7 @@ export default function CourseDetail() {
                   </View>
                 </View>
               ))}
-              {detail && !detail.components.length ? <T c={p.muted} size={13}>No parts set up yet.</T> : null}
+              {!components.length ? <T c={p.muted} size={13}>No parts set up yet.</T> : null}
             </Card>
             {tasks.filter((t) => !isDone(t.status)).length ? (
               <ListCard>{tasks.filter((t) => !isDone(t.status)).slice(0, 3).map(taskRow)}</ListCard>

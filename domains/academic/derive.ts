@@ -72,11 +72,28 @@ export function buildAlerts(s: Snapshot): DeckAlert[] {
   return out;
 }
 
+export interface SuggestionOcc {
+  id: string;
+  date: string;
+  startTime: string;
+  endTime: string;
+  workspaceId: number;
+  workspaceName: string;
+  status: Occ['status'];
+  cancelled?: boolean;
+}
+
+export interface SuggestionInput {
+  today: string;
+  occurrences: SuggestionOcc[];
+  courseById: Map<number, { short: string }>;
+}
+
 /** "Suggested now" in the create sheet: the live or just-finished class that still needs marking. */
-export function suggestion(s: Snapshot, nowMin: number): { text: string; route: string } | null {
+export function suggestion(s: SuggestionInput, nowMin: number): { text: string; route: string } | null {
   const today = s.occurrences.filter((o) => o.date === s.today);
   const live = liveState(today, nowMin);
-  const short = (o: Occ) => s.courseById.get(o.workspaceId)?.short ?? o.workspaceName;
+  const short = (o: SuggestionOcc) => s.courseById.get(o.workspaceId)?.short ?? o.workspaceName;
   if (live.now && !live.now.status) return { text: `${short(live.now)} ends in ${live.minutesLeft} min. Mark attendance?`, route: '/attendance/mark' };
   const pending = today.filter((o) => !o.cancelled && !o.status && minutesOf(o.endTime) <= nowMin);
   if (pending.length) {

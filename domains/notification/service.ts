@@ -77,6 +77,7 @@ export class NotificationService {
       const today = getLocalDateString(new Date());
       const overdue = await TaskRepository.getTasksDueSoon();
       // getTasksDueSoon returns tasks with dueDate <= today and status='pending'
+      let created = 0;
       for (const t of overdue) {
         if (t.dueDate && t.dueDate <= today) {
           await NotificationService.taskOverdue({
@@ -85,9 +86,10 @@ export class NotificationService {
             dueDate: t.dueDate,
             workspaceId: t.workspaceId,
           });
+          created++;
         }
       }
-      return overdue.length;
+      return created;
     } catch (e) {
       // Never crash the home screen on a notification failure.
       console.warn('NotificationService.onLaunchScan failed:', e);

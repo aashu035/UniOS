@@ -1,11 +1,12 @@
 import { db } from '../../core/db/client';
 import { recurringSchedules, scheduleExceptions, calendarEvents, dayRules } from './model';
-import { courseComponents, workspaces, componentVenueAssignments } from '../workspace/model';
+import { courseComponents, workspaces, componentVenueAssignments, componentFacultyAssignments } from '../workspace/model';
 import { venues } from '../venue/model';
 import { faculty } from '../faculty/model';
 import { eq, and, gte, lte, asc, desc, or } from 'drizzle-orm';
 import { parseLocalDate, getLocalDateString } from '../../core/utils/date';
 import type { Q } from '../../core/db/atomic';
+import { AssignmentResolutionService } from '../workspace/AssignmentResolutionService';
 
 export interface EffectiveOccurrence {
   id: string; // synthetic ID for UI keying
@@ -32,6 +33,34 @@ export interface EffectiveOccurrence {
   unsure?: boolean;
 }
 
+export interface CalendarPreloadedData {
+  workspaces: Array<typeof workspaces.$inferSelect>;
+  components: Array<typeof courseComponents.$inferSelect>;
+  recurring: Array<typeof recurringSchedules.$inferSelect>;
+  venueAssignments: Array<{
+    id: number;
+    componentId: number;
+    venueId: number | null;
+    venueName: string | null;
+    effectiveFrom: string;
+    effectiveUntil: string | null;
+  }>;
+  facultyAssignments: Array<{
+    id: number;
+    componentId: number;
+    facultyId: number | null;
+    facultyName: string | null;
+    facultyEmail?: string | null;
+    effectiveFrom: string;
+    effectiveUntil: string | null;
+  }>;
+  faculty: Array<typeof faculty.$inferSelect>;
+  venues: Array<typeof venues.$inferSelect>;
+  dayRules: Array<typeof dayRules.$inferSelect>;
+  unsureDates?: Set<string>;
+  exceptions: Array<typeof scheduleExceptions.$inferSelect>;
+}
+
 export class CalendarService {
   /**
    * Generates the effective schedule for a given date range by merging:
@@ -45,55 +74,97 @@ export class CalendarService {
   /**
    * The same schedule, computed synchronously through `q` (the db, or a transaction
    * from `atomic()`), so a schedule change can check marks inside its own transaction.
+   * When `preloaded` rows are supplied, no SQLite queries are executed.
    */
-  static scheduleIn(q: Q, startDateStr: string, endDateStr: string): EffectiveOccurrence[] {
+  static scheduleIn(q: Q, startDateStr: string, endDateStr: string, preloaded?: CalendarPreloadedData): EffectiveOccurrence[] {
+    if (preloaded) {
+      return this.computeSchedule(startDateStr, endDateStr, preloaded);
+    }
+
+    const allWorkspaces = q.select().from(workspaces).all();
+    const allComponents = q.select().from(courseComponents).all();
+    const allRecurring = q.select().from(recurringSchedules).all();
+    const rawVenueAssignments = q.select().from(componentVenueAssignments).all();
+    const rawFacultyAssignments = q.select().from(componentFacultyAssignments).all();
+    const facultyList = q.select().from(faculty).all();
+    const venueList = q.select().from(venues).all();
+
+    const venueNameById = new Map(venueList.map((v) => [v.id, v.name]));
+    const facultyNameById = new Map(facultyList.map((f) => [f.id, f.name]));
+
+    const allVenueAssignments = rawVenueAssignments.map((a) => ({
+      id: a.id,
+      componentId: a.componentId,
+      venueId: venueNameById.has(a.venueId) ? a.venueId : null,
+      venueName: venueNameById.get(a.venueId) ?? null,
+      effectiveFrom: a.effectiveFrom,
+      effectiveUntil: a.effectiveUntil,
+    }));
+
+    const allFacultyAssignments = rawFacultyAssignments.map((a) => ({
+      id: a.id,
+      componentId: a.componentId,
+      facultyId: facultyNameById.has(a.facultyId) ? a.facultyId : null,
+      facultyName: facultyNameById.get(a.facultyId) ?? null,
+      effectiveFrom: a.effectiveFrom,
+      effectiveUntil: a.effectiveUntil,
+    }));
+
+    // Single query covering both whole-day rules in range and any "not sure yet" borrowed dates.
+    const allDayRules = q.select().from(dayRules).where(or(
+      and(gte(dayRules.date, startDateStr), lte(dayRules.date, endDateStr)),
+      eq(dayRules.borrowedMode, 'unsure'),
+    )).all();
+
+    // Exceptions affecting the date range (either on their original date or moved into range).
+    const exceptions = q.select()
+      .from(scheduleExceptions)
+      .where(or(
+        and(gte(scheduleExceptions.specificDate, startDateStr), lte(scheduleExceptions.specificDate, endDateStr)),
+        and(gte(scheduleExceptions.targetDate, startDateStr), lte(scheduleExceptions.targetDate, endDateStr)),
+      ))
+      .all();
+
+    return this.computeSchedule(startDateStr, endDateStr, {
+      workspaces: allWorkspaces,
+      components: allComponents,
+      recurring: allRecurring,
+      venueAssignments: allVenueAssignments,
+      facultyAssignments: allFacultyAssignments,
+      faculty: facultyList,
+      venues: venueList,
+      dayRules: allDayRules,
+      exceptions,
+    });
+  }
+
+  /**
+   * Pure synchronous schedule computation from preloaded table rows.
+   */
+  static computeSchedule(startDateStr: string, endDateStr: string, data: CalendarPreloadedData): EffectiveOccurrence[] {
     const start = parseLocalDate(startDateStr);
     const end = parseLocalDate(endDateStr);
     end.setHours(23, 59, 59, 999);
 
     const occurrences: EffectiveOccurrence[] = [];
 
-    const allWorkspaces = q.select().from(workspaces).all();
-    const allComponents = q.select().from(courseComponents).all();
-    const allRecurring = q.select().from(recurringSchedules).all();
-    
-    // Fetch venue assignments
-    const { componentVenueAssignments, componentFacultyAssignments } = require('../workspace/model');
-    const allVenueAssignments = q.select({
-      id: componentVenueAssignments.id,
-      componentId: componentVenueAssignments.componentId,
-      venueName: venues.name,
-      venueId: venues.id,
-      effectiveFrom: componentVenueAssignments.effectiveFrom,
-      effectiveUntil: componentVenueAssignments.effectiveUntil,
-    })
-    .from(componentVenueAssignments)
-    .leftJoin(venues, eq(componentVenueAssignments.venueId, venues.id))
-    .all();
+    const {
+      workspaces: allWorkspaces,
+      components: allComponents,
+      recurring: allRecurring,
+      venueAssignments: allVenueAssignments,
+      facultyAssignments: allFacultyAssignments,
+      faculty: facultyList,
+      venues: venueList,
+      dayRules: allDayRules,
+      exceptions,
+    } = data;
 
-    // Fetch faculty assignments
-    const allFacultyAssignments = q.select({
-      id: componentFacultyAssignments.id,
-      componentId: componentFacultyAssignments.componentId,
-      facultyName: faculty.name,
-      facultyId: faculty.id,
-      effectiveFrom: componentFacultyAssignments.effectiveFrom,
-      effectiveUntil: componentFacultyAssignments.effectiveUntil,
-    })
-    .from(componentFacultyAssignments)
-    .leftJoin(faculty, eq(componentFacultyAssignments.facultyId, faculty.id))
-    .all();
-
-    const facultyList = q.select().from(faculty).all();
-    const venueList = q.select().from(venues).all();
-    
     // Maps for fast lookup
     const workspaceMap = new Map(allWorkspaces.map(w => [w.id, w]));
     const compMap = new Map(allComponents.map(c => [c.id, c]));
     const facultyMap = new Map(facultyList.map(f => [f.id, f.name]));
     const venueMap = new Map(venueList.map(v => [v.id, v.name]));
-
-    const { AssignmentResolutionService } = require('../workspace/AssignmentResolutionService');
 
     const getActiveVenue = (componentId: number, currentDateStr: string) => {
       const active = AssignmentResolutionService.getActiveVenueAssignment(allVenueAssignments, componentId, currentDateStr);
@@ -107,10 +178,15 @@ export class CalendarService {
     };
 
     // Whole-day rules: a day off, or a day that follows another weekday's timetable.
-    const rules = q.select().from(dayRules).where(and(gte(dayRules.date, startDateStr), lte(dayRules.date, endDateStr))).all();
+    const rules = allDayRules.filter((r) => r.date >= startDateStr && r.date <= endDateStr);
     const ruleByDate = new Map(rules.map((r) => [r.date, r]));
     // Dates that lent their timetable with "not sure yet".
-    const unsureDates = new Set((q.select().from(dayRules).where(eq(dayRules.borrowedMode, 'unsure')).all()).map((r) => r.borrowedDate).filter(Boolean) as string[]);
+    const unsureDates = data.unsureDates ?? new Set(
+      allDayRules
+        .filter((r) => r.borrowedMode === 'unsure')
+        .map((r) => r.borrowedDate)
+        .filter(Boolean) as string[]
+    );
 
     // 2. Expand recurring schedules into dates
     let current = new Date(start);
@@ -151,34 +227,26 @@ export class CalendarService {
             ...(rule?.kind === 'follow' ? { followsWeekday: currentDayOfWeek, changeReason: followNote } : {}),
             ...(unsureDates.has(currentDateStr) ? { unsure: true } : {}),
             // We temporarily store the recurring schedule id to match exceptions accurately
-            _recurringScheduleId: rec.id 
+            _recurringScheduleId: rec.id
           } as any);
         }
       }
       current.setDate(current.getDate() + 1);
     }
 
-    // 3. Fetch exceptions for the date range
-    const exceptions = q.select()
-      .from(scheduleExceptions)
-      .where(or(
-        and(gte(scheduleExceptions.specificDate, startDateStr), lte(scheduleExceptions.specificDate, endDateStr)),
-        and(gte(scheduleExceptions.targetDate, startDateStr), lte(scheduleExceptions.targetDate, endDateStr)),
-      ))
-      .all();
     const recById = new Map(allRecurring.map((r) => [r.id, r]));
     const isOff = (d: string) => ruleByDate.get(d)?.kind === 'off';
 
     // 4. Apply Exceptions
     for (const ex of exceptions) {
       if (ex.action === 'cancel') {
-        const index = occurrences.findIndex((o: any) => 
-          o._recurringScheduleId === ex.recurringScheduleId && 
-          o.date === ex.specificDate && 
+        const index = occurrences.findIndex((o: any) =>
+          o._recurringScheduleId === ex.recurringScheduleId &&
+          o.date === ex.specificDate &&
           !o.isException
         );
         if (index !== -1) occurrences.splice(index, 1);
-      } 
+      }
       else if (ex.action === 'move' && ex.targetDate && ex.targetDate !== ex.specificDate) {
         // Moved to another date: leaves its own day and appears on the new one, keeping
         // its id (rec_<slot>_<original date>) so a mark stays with the class.
@@ -201,8 +269,8 @@ export class CalendarService {
         });
       }
       else if (ex.action === 'move' || ex.action === 'replace') {
-        const index = occurrences.findIndex((o: any) => 
-          o._recurringScheduleId === ex.recurringScheduleId && 
+        const index = occurrences.findIndex((o: any) =>
+          o._recurringScheduleId === ex.recurringScheduleId &&
           o.date === ex.specificDate &&
           !o.isException
         );
@@ -211,7 +279,7 @@ export class CalendarService {
           occurrences[index].endTime = ex.endTime || occurrences[index].endTime;
           occurrences[index].isException = true;
           occurrences[index].exceptionAction = ex.action;
-          
+
           if (ex.venueOverrideId) {
             occurrences[index].venueName = venueMap.get(ex.venueOverrideId);
           }
@@ -226,7 +294,7 @@ export class CalendarService {
         if (!comp) continue;
         const ws = workspaceMap.get(comp.workspaceId);
         if (!ws) continue;
-        
+
         const venueName = ex.venueOverrideId ? venueMap.get(ex.venueOverrideId) : getActiveVenue(comp.id, ex.specificDate);
         const facultyName = ex.facultyOverrideId ? facultyMap.get(ex.facultyOverrideId) : getActiveFaculty(comp.id, ex.specificDate, comp.facultyId);
 
